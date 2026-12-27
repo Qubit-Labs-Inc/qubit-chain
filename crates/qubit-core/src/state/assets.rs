@@ -46,15 +46,24 @@ impl<const CAP: Amount> Ledger<CAP> {
 
     /// Validate all accounting before accepting restored balances. A zero
     /// row would give the same logical state two different encodings.
+    #[cfg(test)]
     pub(super) fn restore(
         balances: BTreeMap<Address, Amount>,
         minted: Amount,
         burned: Amount,
     ) -> Result<Self, AssetError> {
+        Self::restore_with_reserve(balances, minted, burned, 0)
+    }
+    fn restore_with_reserve(
+        balances: BTreeMap<Address, Amount>,
+        minted: Amount,
+        burned: Amount,
+        reserve: Amount,
+    ) -> Result<Self, AssetError> {
         if minted > CAP {
             return Err(AssetError::CapExceeded);
         }
-        let total = balances.values().try_fold(0u128, |sum, &value| {
+        let total = balances.values().try_fold(reserve, |sum, &value| {
             if value == 0 {
                 return Err(AssetError::ZeroAmount);
             }
@@ -95,7 +104,7 @@ impl<const CAP: Amount> Ledger<CAP> {
             .checked_add(amount)
             .filter(|&n| n <= self.minted)
             .ok_or(AssetError::InvalidSupply)?;
-        self.apply_debit(from, remaining);
+        self.set_balance(from, remaining);
         self.burned = burned;
         Ok(())
     }
@@ -113,7 +122,7 @@ impl<const CAP: Amount> Ledger<CAP> {
             return Ok(());
         }
         let credit = self.credit_balance(to, amount)?;
-        self.apply_debit(from, remaining);
+        self.set_balance(from, remaining);
         self.balances.insert(to, credit);
         Ok(())
     }
@@ -133,7 +142,7 @@ impl<const CAP: Amount> Ledger<CAP> {
             .ok_or(AssetError::InvalidSupply)
     }
 
-    fn apply_debit(&mut self, from: Address, remaining: Amount) {
+    pub(super) fn set_balance(&mut self, from: Address, remaining: Amount) {
         if remaining == 0 {
             self.balances.remove(&from);
         } else {

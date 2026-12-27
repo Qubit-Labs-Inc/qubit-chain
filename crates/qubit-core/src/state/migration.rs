@@ -4,8 +4,8 @@
 use super::{CoreError, ProtocolSchedule, StateMachine, STAKING_VERSION};
 
 use super::upgrades::{
-    v4_release, v5_release, v6_release, Approval, Upgrades, GOVERNANCE_VERSION as LIVE_VERSION, V4,
-    V5, V6,
+    v4_release, v5_release, v6_release, v7_release, Approval, Upgrades,
+    GOVERNANCE_VERSION as LIVE_VERSION, V4, V5, V6, V7,
 };
 const TESTNET_ID: [u8; 32] = [
     0xaf, 0x0b, 0x09, 0xbe, 0xeb, 0xb1, 0x56, 0x7b, 0xc3, 0x3b, 0xc6, 0x88, 0x0b, 0x0d, 0xbb, 0x0f,
@@ -46,13 +46,15 @@ impl StateMachine {
                 }
                 return match self.protocol_version_at(height) {
                     LIVE_VERSION => true,
-                    version @ (V4 | V5 | V6) => {
+                    version @ (V4 | V5 | V6 | V7) => {
                         let (receipt, digest) = if version == V4 {
                             (&self.upgrades.v4, v4_release())
                         } else if version == V5 {
                             (&self.upgrades.v5, v5_release())
-                        } else {
+                        } else if version == V6 {
                             (&self.upgrades.v6, v6_release())
+                        } else {
+                            (&self.upgrades.v7, v7_release())
                         };
                         receipt.as_ref().map_or_else(
                             || self.pending_release(height, version, digest).is_some(),
@@ -105,6 +107,7 @@ impl StateMachine {
             (&self.upgrades.v4, V4, v4_release as fn() -> [u8; 32]),
             (&self.upgrades.v5, V5, v5_release),
             (&self.upgrades.v6, V6, v6_release),
+            (&self.upgrades.v7, V7, v7_release),
         ] {
             if let Some(a) = receipt {
                 let &(prior, parent) = expected.last().unwrap();
@@ -159,6 +162,7 @@ impl StateMachine {
                 V4 if self.upgrades.v4.is_none() => v4_release(),
                 V5 if self.upgrades.v5.is_none() => v5_release(),
                 V6 if self.upgrades.v6.is_none() => v6_release(),
+                V7 if self.upgrades.v7.is_none() => v7_release(),
                 _ => return Ok(()),
             };
             let approval = self
@@ -167,6 +171,7 @@ impl StateMachine {
             let mut next = Upgrades {
                 v4: self.upgrades.v4.take(),
                 v5: self.upgrades.v5.take(),
+                v6: self.upgrades.v6.take(),
                 ..Default::default()
             };
             match version {
@@ -176,6 +181,10 @@ impl StateMachine {
                     // Commit an empty ledger without moving native funds.
                     self.assets = Default::default();
                     next.v6 = Some(approval);
+                }
+                V7 => {
+                    self.pool = Default::default();
+                    next.v7 = Some(approval);
                 }
                 _ => unreachable!(),
             }

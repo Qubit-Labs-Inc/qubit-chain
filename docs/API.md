@@ -118,3 +118,10 @@ V5-capable nodes also return `v5_approval` with the same fields as `v4_approval`
 - `GET /v1/upgrades` includes `v6_approval`, null until the transition finalizes.
 - After activation, `GET /v1/accounts/<address>` adds `asset_balances`, keyed by decimal asset ID. Values are base-unit strings. An empty ledger returns `{"1":"0"}`. The existing `balance` field remains native QBT.
 - Block transactions of type `asset_transfer` have a numeric `asset_id`, a recipient in `to` and a base-unit string in `amount`. Other types have a null `asset_id`.
+
+### V7 pool fields
+
+- `GET /v1/upgrades` includes `v7_approval`, null until the transition finalizes.
+- `GET /v1/pool` returns 404 before activation. After activation, `native`, `secondary` and `total_shares` are decimal base-unit strings. The share total includes the permanent lock.
+- After activation, account responses include `pool_shares` as a decimal string.
+- Block transactions of type `add_liquidity`, `remove_liquidity` and `swap` expose the signed request under `pool`. Deposit fields are `max_native`, `max_secondary` and `min_shares`. Withdrawal fields are `shares`, `min_native` and `min_secondary`. Swap fields are `input` (native or secondary), `amount`, `min_out` and numeric `deadline`. Limits describe what the signer authorized. Actual settlement depends on reserves at execution.

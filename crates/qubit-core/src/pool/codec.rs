@@ -1,5 +1,4 @@
-//! Standalone encoding for review and replay tests. No chain snapshot
-//! currently includes this section.
+//! V7 encodes the pool before validating the secondary ledger against its reserve.
 use super::{product, Pair, Pool, LOCKED};
 use crate::{Address, Amount, CoreError, Decode, Encode, ADDRESS_LEN};
 

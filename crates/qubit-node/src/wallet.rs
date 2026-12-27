@@ -16,7 +16,7 @@ use qubit_crypto::{DsaKeypair, KEM_PUBKEY_LEN};
 
 use qubit_node::rpc::{self, StakeStatus};
 
-const USAGE: &str = "usage: qubit-node wallet <address|balance|send|send-asset|bond|unbond|unjail|stake|set-name|propose-upgrade|ready|withdraw-readiness> ...";
+const USAGE: &str = "usage: qubit-node wallet <address|balance|send|send-asset|add-liquidity|remove-liquidity|swap|bond|unbond|unjail|stake|set-name|propose-upgrade|ready|withdraw-readiness> ...";
 
 /// Who signs. A dev account is only a signing key. A validator's key file or a
 /// dev validator also carries the transport key a Bond must register.
@@ -40,6 +40,16 @@ pub fn run_wallet() -> Result<(), String> {
         return Err("--asset-id requires send-asset".into());
     }
     match command.as_str() {
+        "add-liquidity" | "remove-liquidity" | "swap" => {
+            let action = pool_action(command, &flags)?;
+            submit(&flags, |sender, nonce| Transaction {
+                sender,
+                nonce,
+                fee_cap: 0,
+                tip: 0,
+                body: TxBody::Pool(action),
+            })
+        }
         "send-asset" => {
             let asset_id = flags
                 .need("asset-id")?
@@ -186,6 +196,47 @@ fn wallet_balance(flags: &Flags) -> Result<(), String> {
     Ok(())
 }
 
+fn pool_action(command: &str, flags: &Flags) -> Result<qubit_core::pool::Action, String> {
+    use qubit_core::pool::{Action, Input, Pair};
+    let positive = |key: &str| {
+        let amount = flags.amount(key)?;
+        if amount == 0 {
+            return Err(format!("--{key} must be positive"));
+        }
+        Ok(amount)
+    };
+    Ok(match command {
+        "add-liquidity" => Action::Deposit {
+            limits: Pair {
+                native: positive("max-native")?,
+                secondary: positive("max-secondary")?,
+            },
+            min_shares: flags.amount("min-shares")?,
+        },
+        "remove-liquidity" => Action::Withdraw {
+            shares: positive("shares")?,
+            minimum: Pair {
+                native: flags.amount("min-native")?,
+                secondary: flags.amount("min-secondary")?,
+            },
+        },
+        "swap" => Action::Swap {
+            input: match flags.need("input")? {
+                "native" => Input::Native,
+                "secondary" => Input::Secondary,
+                _ => return Err("expected --input native or secondary".into()),
+            },
+            amount: positive("amount")?,
+            min_out: flags.amount("min-out")?,
+            deadline: flags
+                .need("deadline")?
+                .parse()
+                .map_err(|_| "invalid --deadline height")?,
+        },
+        _ => return Err("unknown pool command".into()),
+    })
+}
+
 fn wallet_send(flags: &Flags) -> Result<(), String> {
     let recipient = Address::from_hex(flags.need("to")?).map_err(|_| "invalid --to hex address")?;
     let value = flags.amount("value")?;
@@ -330,8 +381,13 @@ fn submit(
     let chain_id = info.chain_id;
     let (_, nonce) = rpc::rpc_get_account(rpc_addr, signer.address())?;
     let mut body = build(signer.dsa.public.0, nonce);
+    if matches!(body.body, TxBody::Pool(_))
+        && info.protocol_version != qubit_core::state::upgrades::V7
+    {
+        return Err("pool operations require protocol v7".into());
+    }
     if matches!(body.body, TxBody::AssetTransfer { .. })
-        && info.protocol_version != qubit_core::state::upgrades::V6
+        && info.protocol_version < qubit_core::state::upgrades::V6
     {
         return Err("asset transfers require protocol v6".into());
     }
@@ -345,10 +401,10 @@ fn submit(
         TxBody::ProposeUpgrade { .. }
             | TxBody::UpgradeReady { .. }
             | TxBody::WithdrawReadiness { .. }
-    ) && !(qubit_core::state::upgrades::GOVERNANCE_VERSION..=qubit_core::state::upgrades::V6)
+    ) && !(qubit_core::state::upgrades::GOVERNANCE_VERSION..=qubit_core::state::upgrades::V7)
         .contains(&info.protocol_version)
     {
-        return Err("upgrade transactions require protocol v3 through v6".into());
+        return Err("upgrade transactions require protocol v3 through v7".into());
     }
     (body.fee_cap, body.tip) = flags.fees(&info)?;
     let sig = signer.dsa.sign(&body.signing_bytes(&chain_id));
@@ -404,5 +460,41 @@ mod tests {
         assert!(f.amount("amount").is_err());
         let f = flags(&["--amount", "340282366920938463463374607431768211455"]).unwrap();
         assert_eq!(f.amount("amount").unwrap(), u128::MAX);
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+    #[test]
+    fn commands_require_explicit_limits_and_direction() {
+        let parse = |cmd, words: &str| {
+            pool_action(
+                cmd,
+                &Flags::parse(
+                    &words
+                        .split_whitespace()
+                        .map(String::from)
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap(),
+            )
+        };
+        for (cmd, words) in [
+            ("swap", "--input native --amount 100 --min-out 3"),
+            (
+                "swap",
+                "--input unknown --amount 100 --min-out 3 --deadline 8",
+            ),
+            ("add-liquidity", "--max-native 1 --max-secondary 2"),
+            ("remove-liquidity", "--shares 100 --min-secondary 1"),
+        ] {
+            assert!(parse(cmd, words).is_err());
+        }
+        assert!(parse(
+            "swap",
+            "--input secondary --amount 3 --min-out 1 --deadline 42"
+        )
+        .is_ok());
     }
 }

@@ -1,0 +1,13 @@
+qubit/protocol/7
+parent=6
+snapshot=16
+state-root=12
+approval-flag=16
+migration=empty-native-asset1-pool-no-issuance
+tx=tag9-action-u8-amounts-u128le
+deposit=0-max-native-max-secondary-min-shares
+withdraw=1-shares-min-native-min-secondary
+swap=2-input-u8-0-native-1-secondary-amount-min-out-inclusive-deadline-u64le
+fees=native-before-settlement-zero-swap-fee
+shares=geometric-mean-floor-lock-1000-proportional-input-ceil-output-floor
+pool=before-ledger-native-secondary-total-count-u64le-sorted-address32-positive-shares
