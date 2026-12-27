@@ -1352,7 +1352,7 @@ impl StateMachine {
                     && snapshot
                         .registry
                         .iter()
-                        .filter(|(key, _)| names.contains_key(&Address::from_public_key(*key)))
+                        .filter(|(key, _)| names.contains_key(&Address::from_public_key(key)))
                         .count()
                         != names.len())
             {

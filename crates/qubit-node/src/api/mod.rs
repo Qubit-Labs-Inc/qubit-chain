@@ -150,7 +150,9 @@ impl Api {
     /// Newest first, so an explorer's front page is one request.
     fn blocks(&self, query: &str) -> Result<Json, Failure> {
         let mut limit = DEFAULT_BLOCKS;
-        let mut newest = self.consensus.lock().unwrap().finalized_height();
+        // Consensus can advance while persistence is still writing the tip.
+        // Start at the newest block we can actually return to the explorer.
+        let mut newest = self.store.durable_height()?.unwrap_or(0);
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             let value: u64 = value
