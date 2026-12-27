@@ -46,7 +46,7 @@ def api(i=0, path="upgrades"):
         return json.load(response)
 
 
-def rehearse(work, old, new, digest, v5_digest=None):
+def rehearse(work, old, new, digest, v5_digest=None, v6_digest=None):
     nodes = {}
 
     def start(i, binary):
@@ -170,6 +170,33 @@ def rehearse(work, old, new, digest, v5_digest=None):
             assert api(0, "blocks?limit=1")["blocks"][0]["timestamp"] >= previous
             print("PASS v5 at", target, "names, rename, restart and timestamps", previous)
 
+        if v6_digest is not None:
+            v5_approval = status["v5_approval"]
+            target = api()["proposal_target"]
+            proposal = wallet("propose-upgrade", "--dev-validator", "0", "--version", "6",
+                              "--first", str(target), "--release", v6_digest).split("=")[-1]
+            until(lambda s: s["proposals"] and s["proposals"][0]["id"] == proposal)
+            for i in range(3):
+                wallet("ready", "--dev-validator", str(i), "--proposal", proposal)
+            until(lambda s: s["height"] >= target + 3)
+            roll(2)
+            until(lambda s: all(api(i)["height"] >= target + 15 for i in IDS))
+            for i in IDS:
+                status = api(i)
+                assert status["v4_approval"] == approval and status["v5_approval"] == v5_approval
+                assert status["v6_approval"] == dict(first=target, release=v6_digest, proposal=proposal)
+                assert status["next_version"] == 6 and api(i, "status")["chain_id"] == chain
+                assert name(i, addresses[0]) == "North-2.test"
+                assert api(i, idle) == dict(before, asset_balances={"1": "0"})
+            previous = api(0, f"blocks/{target-1}")
+            for h in range(target, target + 16):
+                blocks = [api(i, f"blocks/{h}") for i in IDS]
+                assert len({(b["hash"], b["timestamp"], b["state_root"]) for b in blocks}) == 1
+                assert blocks[0]["parent_hash"] == previous["hash"]
+                assert blocks[0]["timestamp"] > previous["timestamp"]
+                previous = blocks[0]
+            print("PASS v6 at", target, "empty ledger, restart, receipts and identical roots")
+
     finally:
         for node in nodes.values():
             node.terminate()
@@ -186,6 +213,7 @@ if __name__ == "__main__":
         raise SystemExit("Run without -O to enable assertions")
     parser = argparse.ArgumentParser()
     parser.add_argument("--v5", action="store_true", help="continue into v5 and test names and time")
+    parser.add_argument("--v6", action="store_true", help="continue through v5 to the empty v6 ledger")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -193,5 +221,7 @@ if __name__ == "__main__":
         new = build(work / "new", "HEAD")
         manifest = work / "new/crates/qubit-core/src/state/v4.manifest"
         v5 = manifest.with_name("v5.manifest")
-        digest = hashlib.sha3_256(v5.read_bytes()).hexdigest() if args.v5 else None
-        rehearse(work, old, new, hashlib.sha3_256(manifest.read_bytes()).hexdigest(), digest)
+        digest = hashlib.sha3_256(v5.read_bytes()).hexdigest() if args.v5 or args.v6 else None
+        v6 = manifest.with_name("v6.manifest")
+        assets = hashlib.sha3_256(v6.read_bytes()).hexdigest() if args.v6 else None
+        rehearse(work, old, new, hashlib.sha3_256(manifest.read_bytes()).hexdigest(), digest, assets)

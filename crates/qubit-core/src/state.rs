@@ -20,8 +20,6 @@ use crate::validator::{
 };
 use crate::validator_set::ValidatorSetKeys;
 
-// Remove this allowance when a protocol version starts using the ledger.
-#[cfg_attr(not(test), allow(dead_code))]
 mod assets;
 mod epoch;
 pub mod metadata;
@@ -104,6 +102,7 @@ pub struct StateMachine {
     /// Which rule set applies at which height.
     protocol: ProtocolSchedule,
     upgrades: Upgrades,
+    assets: assets::Secondary,
     metadata: metadata::Metadata,
     accounts: BTreeMap<Address, Account>,
     /// Bonded stake per validator, indexed by id.
@@ -142,6 +141,7 @@ impl StateMachine {
             chain_id: derive_chain_id(network, &validator_set),
             protocol: ProtocolSchedule::default(),
             upgrades: Upgrades::default(),
+            assets: Default::default(),
             metadata: Default::default(),
             validator_set,
             accounts: BTreeMap::new(),
@@ -940,6 +940,28 @@ impl StateMachine {
                 self.registry
                     .check_begin_unbond(key, *amount, self.release_height(ctx.height)?)?;
             }
+            TxBody::AssetTransfer {
+                asset_id, value, ..
+            } => {
+                if ctx.protocol_version != upgrades::V6
+                    || self.protocol_version_at(ctx.height) != ctx.protocol_version
+                    || self.upgrades.v6.is_none()
+                    || *asset_id != assets::SECONDARY_ID
+                    || *value == 0
+                    || self.assets.balance(sender) < *value
+                {
+                    return Err(CoreError::InvalidAssetTransfer);
+                }
+                // Refuse a tip overflow before moving any secondary funds.
+                if let Some(proposer) = ctx.proposer.filter(|p| *p != sender) {
+                    let tip = self.fee_charge(signed, ctx)?.tip;
+                    self.accounts
+                        .get(&proposer)
+                        .map_or(0, |a| a.balance)
+                        .checked_add(tip)
+                        .ok_or(CoreError::Overflow)?;
+                }
+            }
             TxBody::SetValidatorName { name } => self.check_name(key, name, ctx)?,
             TxBody::Unjail => self.registry.check_unjail(key, ctx.height)?,
             TxBody::ProposeUpgrade { .. }
@@ -998,6 +1020,12 @@ impl StateMachine {
         // accounts untouched too.
         match &signed.tx.body {
             TxBody::Transfer { .. } => {}
+            TxBody::AssetTransfer {
+                recipient, value, ..
+            } => self
+                .assets
+                .transfer(sender, *recipient, *value)
+                .map_err(|_| CoreError::InvalidAssetTransfer)?,
             TxBody::Bond { kem_key, amount } => {
                 let min_bond = self.min_bond()?;
                 self.registry.bond(key, kem_key, *amount, min_bond)?;
@@ -1080,7 +1108,7 @@ impl StateMachine {
         self.release_vested(height)?;
         if self.is_epoch_boundary(height) {
             self.run_epoch_boundary(height)?;
-            if (GOVERNANCE_VERSION..=upgrades::V5).contains(&protocol_version) {
+            if (GOVERNANCE_VERSION..=upgrades::V6).contains(&protocol_version) {
                 self.settle_upgrades(height)?;
             }
         }
@@ -1133,8 +1161,10 @@ impl StateMachine {
     pub fn state_root(&self) -> [u8; 32] {
         let mut buf = Vec::new();
         if self.protocol.has_governance() {
-            buf.extend_from_slice(if self.upgrades.v5.is_some() {
-                &b"qubit-state-root/v10"[..]
+            buf.extend_from_slice(if self.upgrades.v6.is_some() {
+                &b"qubit-state-root/v11"[..]
+            } else if self.upgrades.v5.is_some() {
+                b"qubit-state-root/v10"
             } else if self.upgrades.v4.is_some() {
                 b"qubit-state-root/v9"
             } else {
@@ -1143,6 +1173,9 @@ impl StateMachine {
             self.upgrades.encode(&mut buf);
             if self.upgrades.v5.is_some() {
                 self.metadata.encode(&mut buf);
+                if self.upgrades.v6.is_some() {
+                    self.assets.encode(&mut buf);
+                }
             }
         } else {
             buf.extend_from_slice(b"qubit-state-root/v7");
@@ -1326,6 +1359,7 @@ impl StateMachine {
             chain_id: self.chain_id,
             protocol: self.protocol.clone(),
             upgrades: self.upgrades.clone(),
+            assets: self.assets.clone(),
             metadata: self.metadata.clone(),
             accounts,
             validator_bonds: self.validator_bonds.clone(),
@@ -1347,6 +1381,11 @@ impl StateMachine {
         snapshot: StateSnapshot,
     ) -> Result<Self, CoreError> {
         snapshot.staking.validate()?;
+        if (snapshot.upgrades.v6.is_none() && snapshot.assets != Default::default())
+            || (snapshot.upgrades.v6.is_some() && snapshot.upgrades.v5.is_none())
+        {
+            return Err(CoreError::InvalidEncoding);
+        }
         if snapshot.upgrades.v5.is_some() {
             let names = &snapshot.metadata.names;
             if snapshot.metadata.timestamp == 0
@@ -1393,6 +1432,7 @@ impl StateMachine {
             chain_id: snapshot.chain_id,
             protocol: snapshot.protocol,
             upgrades: snapshot.upgrades,
+            assets: snapshot.assets,
             metadata: snapshot.metadata,
             validator_set,
             accounts,

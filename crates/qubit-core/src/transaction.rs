@@ -17,11 +17,17 @@ const TAG_PROPOSE: u8 = 4;
 const TAG_READY: u8 = 5;
 const TAG_WITHDRAW: u8 = 6;
 const TAG_NAME: u8 = 7;
+const TAG_ASSET_TRANSFER: u8 = 8;
 
 /// What a transaction does. The kind is part of the signed bytes, so a
 /// signature for one kind can never be replayed as another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TxBody {
+    AssetTransfer {
+        asset_id: u32,
+        recipient: Address,
+        value: Amount,
+    },
     SetValidatorName {
         name: crate::state::metadata::ValidatorName,
     },
@@ -102,6 +108,16 @@ impl Encode for TxBody {
                 TAG_READY.encode(out);
                 proposal.encode(out);
             }
+            Self::AssetTransfer {
+                asset_id,
+                recipient,
+                value,
+            } => {
+                TAG_ASSET_TRANSFER.encode(out);
+                asset_id.encode(out);
+                recipient.0.encode(out);
+                value.encode(out);
+            }
             Self::SetValidatorName { name } => {
                 TAG_NAME.encode(out);
                 name.encode(out);
@@ -152,6 +168,19 @@ impl Decode for TxBody {
                     version,
                     release,
                     first,
+                }
+            }
+            TAG_ASSET_TRANSFER => {
+                let (asset_id, n) = u32::decode(&buf[off..])?;
+                off += n;
+                let (addr, n) = <[u8; 32]>::decode(&buf[off..])?;
+                off += n;
+                let (value, n) = Amount::decode(&buf[off..])?;
+                off += n;
+                Self::AssetTransfer {
+                    asset_id,
+                    recipient: Address(addr),
+                    value,
                 }
             }
             TAG_NAME => {
@@ -217,6 +246,7 @@ impl Transaction {
             | TxBody::Unjail
             | TxBody::ProposeUpgrade { .. }
             | TxBody::UpgradeReady { .. }
+            | TxBody::AssetTransfer { .. }
             | TxBody::SetValidatorName { .. }
             | TxBody::WithdrawReadiness { .. } => 0,
         }
@@ -340,6 +370,11 @@ mod tests {
             TxBody::SetValidatorName {
                 name: crate::state::metadata::ValidatorName::parse("Vicky_Pulsican").unwrap(),
             },
+            TxBody::AssetTransfer {
+                asset_id: 1,
+                recipient: Address([3; 32]),
+                value: 42,
+            },
         ];
         bodies
             .into_iter()
@@ -436,7 +471,7 @@ mod tests {
             .collect();
         assert_eq!(
             flags,
-            vec![false, true, true, true, false, false, false, false]
+            vec![false, true, true, true, false, false, false, false, false]
         );
     }
 
@@ -444,6 +479,6 @@ mod tests {
     fn only_transfers_and_bonds_take_coins_from_the_balance() {
         let kp = DsaKeypair::generate();
         let debits: Vec<Amount> = every_kind(kp.public.0).iter().map(|t| t.debit()).collect();
-        assert_eq!(debits, vec![100, 5_000, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(debits, vec![100, 5_000, 0, 0, 0, 0, 0, 0, 0]);
     }
 }

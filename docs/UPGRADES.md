@@ -123,7 +123,7 @@ Four old processes start. Three restart one at a time on the new build and signa
 
 ## V5 draft for validator names and block time
 
-V5 requires its own proposal under v4 with the SHA3-256 digest of [v5.manifest](../crates/qubit-core/src/state/v5.manifest). The first v5 block preserves the v4 approval, records the new approval, clears the completed round and initializes the name map and block time. Snapshot schema 14 and state root format 10 start here. This build cannot execute v6.
+V5 requires its own proposal under v4 with the SHA3-256 digest of [v5.manifest](../crates/qubit-core/src/state/v5.manifest). The first v5 block preserves the v4 approval, records the new approval, clears the completed round and initializes the name map and block time. Snapshot schema 14 and state root format 10 start here.
 
 ### Set or change a name after activation
 
@@ -142,3 +142,19 @@ A new proposal uses the proposer's Unix clock in milliseconds or the previous ti
 Certified history replays using only the header and the previous time committed in state. Replay never compares historical blocks to the local clock. There is no limit on elapsed time after an outage. Time is approximate and can lag. Heights still control rewards, unlocks, epochs and upgrades.
 
 To exercise both transitions with disposable keys, run `python3 scripts/rehearse-v4.py --v5` from a committed checkout. The test registers the same label on two validators, renames one, restarts a node and compares timestamps, hashes and state roots across all four nodes.
+
+## V6 secondary asset ledger
+
+V6 has no preset activation height. It requires a proposal under v5 for the SHA3-256 digest of [v6.manifest](../crates/qubit-core/src/state/v6.manifest) and both stake-weighted readiness checks. A node lacking that release stops before executing the transition. No genesis change or chain ID change is required.
+
+The last v5 block still uses schema 14 and root format 10. The first v6 block records the approval, retains earlier approvals, clears the completed vote and initializes an empty ledger for ID 1. The transition itself leaves native accounts, validator metadata and stake intact. Ordinary block processing still runs. Schema 15 and root format 11 append the ledger after validator metadata. Both commit total minted, total burned and sorted nonzero balances. Restoring a snapshot checks that balances sum to minted minus burned.
+
+The new transaction uses tag 8. Its signed body contains a little-endian u32 asset ID, a 32-byte recipient and a positive little-endian u128 value. The native account supplies the nonce and pays fees in QBT. ID 0 and unknown IDs are invalid. A funded self-transfer charges the fee and consumes the nonce without moving assets.
+
+There is no initial allocation, issuance transaction or live minting rule. Transfers require an existing balance, so a newly migrated chain cannot yet make a successful transfer. The wallet command for funded test fixtures follows.
+
+```sh
+qubit-node wallet send-asset --asset-id 1 --to "$RECIPIENT" --value 25 --rpc "$RPC" --key-file "$KEY"
+```
+
+Run `python3 scripts/rehearse-v4.py --v6` from a committed checkout to exercise all three governed transitions with disposable keys. Run `cargo test --release -p qubit-core v6_` for funded in-memory transfers, replay and migration checks.

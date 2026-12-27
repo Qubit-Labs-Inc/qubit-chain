@@ -16,7 +16,7 @@ use qubit_crypto::{DsaKeypair, KEM_PUBKEY_LEN};
 
 use qubit_node::rpc::{self, StakeStatus};
 
-const USAGE: &str = "usage: qubit-node wallet <address|balance|send|bond|unbond|unjail|stake|set-name|propose-upgrade|ready|withdraw-readiness> ...";
+const USAGE: &str = "usage: qubit-node wallet <address|balance|send|send-asset|bond|unbond|unjail|stake|set-name|propose-upgrade|ready|withdraw-readiness> ...";
 
 /// Who signs. A dev account is only a signing key. A validator's key file or a
 /// dev validator also carries the transport key a Bond must register.
@@ -36,7 +36,33 @@ pub fn run_wallet() -> Result<(), String> {
     let args: Vec<String> = env::args().collect();
     let command = args.get(2).ok_or(USAGE)?;
     let flags = Flags::parse(&args[3..])?;
+    if flags.get("asset-id").is_some() && command != "send-asset" {
+        return Err("--asset-id requires send-asset".into());
+    }
     match command.as_str() {
+        "send-asset" => {
+            let asset_id = flags
+                .need("asset-id")?
+                .parse::<u32>()
+                .map_err(|_| "invalid --asset-id")?;
+            let recipient =
+                Address::from_hex(flags.need("to")?).map_err(|_| "invalid --to hex address")?;
+            let value = flags.amount("value")?;
+            if asset_id != 1 || value == 0 {
+                return Err("expected asset ID 1 and a positive value".into());
+            }
+            submit(&flags, |sender, nonce| Transaction {
+                sender,
+                nonce,
+                fee_cap: 0,
+                tip: 0,
+                body: TxBody::AssetTransfer {
+                    asset_id,
+                    recipient,
+                    value,
+                },
+            })
+        }
         "address" => wallet_address(&flags),
         "balance" => wallet_balance(&flags),
         "send" => wallet_send(&flags),
@@ -304,8 +330,13 @@ fn submit(
     let chain_id = info.chain_id;
     let (_, nonce) = rpc::rpc_get_account(rpc_addr, signer.address())?;
     let mut body = build(signer.dsa.public.0, nonce);
+    if matches!(body.body, TxBody::AssetTransfer { .. })
+        && info.protocol_version != qubit_core::state::upgrades::V6
+    {
+        return Err("asset transfers require protocol v6".into());
+    }
     if matches!(body.body, TxBody::SetValidatorName { .. })
-        && info.protocol_version != qubit_core::state::upgrades::V5
+        && info.protocol_version < qubit_core::state::upgrades::V5
     {
         return Err("setting a validator name requires protocol v5".into());
     }
@@ -314,10 +345,10 @@ fn submit(
         TxBody::ProposeUpgrade { .. }
             | TxBody::UpgradeReady { .. }
             | TxBody::WithdrawReadiness { .. }
-    ) && !(qubit_core::state::upgrades::GOVERNANCE_VERSION..=qubit_core::state::upgrades::V5)
+    ) && !(qubit_core::state::upgrades::GOVERNANCE_VERSION..=qubit_core::state::upgrades::V6)
         .contains(&info.protocol_version)
     {
-        return Err("upgrade transactions require protocol v3 through v5".into());
+        return Err("upgrade transactions require protocol v3 through v6".into());
     }
     (body.fee_cap, body.tip) = flags.fees(&info)?;
     let sig = signer.dsa.sign(&body.signing_bytes(&chain_id));

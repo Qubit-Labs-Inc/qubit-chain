@@ -4,7 +4,8 @@
 use super::{CoreError, ProtocolSchedule, StateMachine, STAKING_VERSION};
 
 use super::upgrades::{
-    v4_release, v5_release, Approval, Upgrades, GOVERNANCE_VERSION as LIVE_VERSION, V4, V5,
+    v4_release, v5_release, v6_release, Approval, Upgrades, GOVERNANCE_VERSION as LIVE_VERSION, V4,
+    V5, V6,
 };
 const TESTNET_ID: [u8; 32] = [
     0xaf, 0x0b, 0x09, 0xbe, 0xeb, 0xb1, 0x56, 0x7b, 0xc3, 0x3b, 0xc6, 0x88, 0x0b, 0x0d, 0xbb, 0x0f,
@@ -45,11 +46,13 @@ impl StateMachine {
                 }
                 return match self.protocol_version_at(height) {
                     LIVE_VERSION => true,
-                    version @ (V4 | V5) => {
+                    version @ (V4 | V5 | V6) => {
                         let (receipt, digest) = if version == V4 {
                             (&self.upgrades.v4, v4_release())
-                        } else {
+                        } else if version == V5 {
                             (&self.upgrades.v5, v5_release())
+                        } else {
+                            (&self.upgrades.v6, v6_release())
                         };
                         receipt.as_ref().map_or_else(
                             || self.pending_release(height, version, digest).is_some(),
@@ -101,6 +104,7 @@ impl StateMachine {
         for (receipt, version, digest) in [
             (&self.upgrades.v4, V4, v4_release as fn() -> [u8; 32]),
             (&self.upgrades.v5, V5, v5_release),
+            (&self.upgrades.v6, V6, v6_release),
         ] {
             if let Some(a) = receipt {
                 let &(prior, parent) = expected.last().unwrap();
@@ -154,17 +158,26 @@ impl StateMachine {
             let digest = match version {
                 V4 if self.upgrades.v4.is_none() => v4_release(),
                 V5 if self.upgrades.v5.is_none() => v5_release(),
+                V6 if self.upgrades.v6.is_none() => v6_release(),
                 _ => return Ok(()),
             };
             let approval = self
                 .pending_release(height, version, digest)
                 .ok_or(CoreError::UpgradeRequired { height, version })?;
-            let mut next = Upgrades::default();
-            if version == V4 {
-                next.v4 = Some(approval);
-            } else {
-                next.v4 = self.upgrades.v4.take();
-                next.v5 = Some(approval);
+            let mut next = Upgrades {
+                v4: self.upgrades.v4.take(),
+                v5: self.upgrades.v5.take(),
+                ..Default::default()
+            };
+            match version {
+                V4 => next.v4 = Some(approval),
+                V5 => next.v5 = Some(approval),
+                V6 => {
+                    // Commit an empty ledger without moving native funds.
+                    self.assets = Default::default();
+                    next.v6 = Some(approval);
+                }
+                _ => unreachable!(),
             }
             self.upgrades = next;
         }

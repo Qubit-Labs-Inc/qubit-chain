@@ -112,3 +112,9 @@ Block transactions can have type `propose_upgrade`, `upgrade_ready` or `withdraw
 On v4-capable builds, `v4_approval` is null until the first v4 block finalizes. Afterward it contains `proposal` (the approved transaction hash), `release` (the protocol manifest digest) and `first` (the activation height). It survives subsequent rounds. A mismatched manifest sets `upgrade_required` even when the node recognizes the version number.
 
 V5-capable nodes also return `v5_approval` with the same fields as `v4_approval`. It stays null until the first v5 block finalizes.
+
+### V6 asset fields
+
+- `GET /v1/upgrades` includes `v6_approval`, null until the transition finalizes.
+- After activation, `GET /v1/accounts/<address>` adds `asset_balances`, keyed by decimal asset ID. Values are base-unit strings. An empty ledger returns `{"1":"0"}`. The existing `balance` field remains native QBT.
+- Block transactions of type `asset_transfer` have a numeric `asset_id`, a recipient in `to` and a base-unit string in `amount`. Other types have a null `asset_id`.

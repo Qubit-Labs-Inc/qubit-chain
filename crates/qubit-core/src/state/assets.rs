@@ -6,6 +6,18 @@ use crate::{Address, Amount};
 use std::collections::BTreeMap;
 
 mod codec;
+// This slot has no issuance rule. The only bound here is the wire width.
+pub(super) const SECONDARY_ID: u32 = 1;
+pub(super) type Secondary = Ledger<{ Amount::MAX }>;
+
+impl super::StateMachine {
+    pub fn asset_balance(&self, asset_id: u32, owner: Address) -> Option<Amount> {
+        (asset_id == SECONDARY_ID && self.upgrades.v6.is_some()).then(|| self.assets.balance(owner))
+    }
+    pub fn asset_supply(&self, asset_id: u32) -> Option<Amount> {
+        (asset_id == SECONDARY_ID && self.upgrades.v6.is_some()).then(|| self.assets.supply())
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Ledger<const CAP: Amount> {
@@ -58,6 +70,7 @@ impl<const CAP: Amount> Ledger<CAP> {
         })
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn mint(&mut self, to: Address, amount: Amount) -> Result<(), AssetError> {
         if amount == 0 {
             return Err(AssetError::ZeroAmount);
@@ -74,6 +87,7 @@ impl<const CAP: Amount> Ledger<CAP> {
         Ok(())
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn burn(&mut self, from: Address, amount: Amount) -> Result<(), AssetError> {
         let remaining = self.debit_balance(from, amount)?;
         let burned = self

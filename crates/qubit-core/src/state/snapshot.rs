@@ -24,6 +24,7 @@ pub struct StateSnapshot {
     /// swap in a different schedule than the one the chain has been following.
     pub protocol: ProtocolSchedule,
     pub upgrades: Upgrades,
+    pub(super) assets: super::assets::Secondary,
     pub metadata: super::metadata::Metadata,
     pub accounts: Vec<(Address, Account)>,
     pub validator_bonds: Vec<Amount>,
@@ -81,6 +82,9 @@ impl Encode for StateSnapshot {
             self.upgrades.encode(out);
             if self.upgrades.v5.is_some() {
                 self.metadata.encode(out);
+                if self.upgrades.v6.is_some() {
+                    self.assets.encode(out);
+                }
             }
         }
     }
@@ -196,8 +200,16 @@ impl Decode for StateSnapshot {
         } else {
             Default::default()
         };
+        let assets = if upgrades.v6.is_some() {
+            let (assets, n) = super::assets::Secondary::decode(&buf[off..])?;
+            off += n;
+            assets
+        } else {
+            Default::default()
+        };
         Ok((
             StateSnapshot {
+                assets,
                 metadata,
                 upgrades,
                 chain_id,
@@ -225,6 +237,7 @@ mod tests {
     fn snapshot_round_trips_through_codec() {
         let snap = StateSnapshot {
             upgrades: Upgrades::default(),
+            assets: Default::default(),
             metadata: Default::default(),
             chain_id: [5u8; 32],
             protocol: ProtocolSchedule::new(vec![(0, 1), (500, 2)]).unwrap(),
