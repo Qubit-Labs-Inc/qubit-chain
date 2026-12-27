@@ -59,6 +59,7 @@ fn it_answers_with_the_documented_fields() {
         r#""scheduled":null"#,
         r#""proposal_target":null"#,
         r#""upgrade_required":false"#,
+        r#""v3_activation":null"#,
     ] {
         assert!(upgrades.contains(field), "{field} missing from {upgrades}");
     }

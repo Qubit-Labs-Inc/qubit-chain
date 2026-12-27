@@ -8,18 +8,19 @@ const TESTNET_ID: [u8; 32] = [
     0xaf, 0x0b, 0x09, 0xbe, 0xeb, 0xb1, 0x56, 0x7b, 0xc3, 0x3b, 0xc6, 0x88, 0x0b, 0x0d, 0xbb, 0x0f,
     0x8a, 0x59, 0x50, 0xc0, 0x63, 0xe7, 0x30, 0x3d, 0x51, 0xe6, 0x8d, 0xdd, 0xa0, 0x8d, 0x2f, 0xdc,
 ];
-// A separate reviewed release must set this after operator coordination.
+// Retain this height in future releases so historical replay uses the same rules.
 // Never take it from a peer, a local flag, or the wall clock.
-const TESTNET_ACTIVATION: Option<u64> = None;
+const TESTNET_ACTIVATION: u64 = 92_001;
 
 impl StateMachine {
-    fn live_activation(&self) -> Option<u64> {
+    /// First v3 block configured in this binary for this chain.
+    pub fn live_activation(&self) -> Option<u64> {
         #[cfg(test)]
         if self.chain_id == [0xad; 32] {
             return Some(21);
         }
         if self.chain_id == TESTNET_ID {
-            return TESTNET_ACTIVATION;
+            return Some(TESTNET_ACTIVATION);
         }
         None
     }
@@ -168,7 +169,23 @@ mod tests {
             hex(sm.state_root()),
             "cbf623a1c3acfadc645e6ca2300d048abd2c78ac9a7f733c861bb531a2159d16"
         );
-        assert_eq!(sm.protocol_version_at(u64::MAX), 2);
+        assert_eq!(sm.live_activation(), Some(92_001));
+        assert!(sm.valid_activation(92_001));
+        assert_eq!(sm.protocol_version_at(92_000), 2);
+        assert_eq!(sm.protocol_version_at(92_001), 3);
+        assert!(sm.supports_height(92_001));
+        assert_eq!(sm.protocol_version_at(u64::MAX), 3);
+        let other = sm.clone().with_chain_id([0x17; 32]);
+        assert_eq!(other.live_activation(), None);
+        assert_eq!(other.protocol_version_at(92_001), 2);
+        sm.validate_upgrade_history(92_000).unwrap();
+        assert!(sm.validate_upgrade_history(92_001).is_err());
+        let mut expected = sm.export_snapshot();
+        expected.protocol = ProtocolSchedule::new(vec![(0, 2), (92_001, 3)]).unwrap();
+        sm.migrate_for_block(92_001).unwrap();
+        assert_eq!(sm.export_snapshot(), expected);
+        sm.validate_upgrade_history(92_001).unwrap();
+        assert!(sm.validate_upgrade_history(92_000).is_err());
         assert!(!sm.valid_activation(0));
         assert!(!sm.valid_activation(1));
         assert!(!sm.valid_activation(1_000));

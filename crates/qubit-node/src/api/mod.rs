@@ -246,6 +246,7 @@ impl Api {
         object([
             ("height", height.into()),
             ("next_version", u64::from(version).into()),
+            ("v3_activation", state.live_activation().into()),
             (
                 "v4_approval",
                 u.v4.as_ref()
