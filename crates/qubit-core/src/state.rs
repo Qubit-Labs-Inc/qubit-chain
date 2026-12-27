@@ -25,6 +25,7 @@ mod epoch;
 pub mod metadata;
 mod migration;
 mod restore;
+pub mod rotations;
 mod snapshot;
 pub mod upgrades;
 mod views;
@@ -870,6 +871,65 @@ impl StateMachine {
         signed: &SignedTransaction,
         ctx: TxContext,
     ) -> Result<(), CoreError> {
+        let sender = self.validate_envelope(signed, ctx)?;
+        let key = &signed.tx.sender;
+        match &signed.tx.body {
+            TxBody::Transfer { recipient, value } => {
+                if *recipient != sender {
+                    let held = self.accounts.get(recipient).map_or(0, |a| a.balance);
+                    if held.checked_add(*value).is_none() {
+                        return Err(CoreError::Overflow);
+                    }
+                }
+            }
+            TxBody::Bond { kem_key, amount } => {
+                self.registry
+                    .check_bond(key, kem_key, *amount, self.min_bond()?)?;
+            }
+            TxBody::BeginUnbond { amount } => {
+                self.check_withdrawable(key, *amount, ctx.height)?;
+                self.registry
+                    .check_begin_unbond(key, *amount, self.release_height(ctx.height)?)?;
+            }
+            TxBody::AssetTransfer {
+                asset_id, value, ..
+            } => {
+                if ctx.protocol_version != upgrades::V6
+                    || self.protocol_version_at(ctx.height) != ctx.protocol_version
+                    || self.upgrades.v6.is_none()
+                    || *asset_id != assets::SECONDARY_ID
+                    || *value == 0
+                    || self.assets.balance(sender) < *value
+                {
+                    return Err(CoreError::InvalidAssetTransfer);
+                }
+                // Refuse a tip overflow before moving any secondary funds.
+                if let Some(proposer) = ctx.proposer.filter(|p| *p != sender) {
+                    let tip = self.fee_charge(signed, ctx)?.tip;
+                    self.accounts
+                        .get(&proposer)
+                        .map_or(0, |a| a.balance)
+                        .checked_add(tip)
+                        .ok_or(CoreError::Overflow)?;
+                }
+            }
+            TxBody::RotateSigner { .. } => {
+                return Err(CoreError::InvalidUpgrade("signer rotation is inactive"))
+            }
+            TxBody::SetValidatorName { name } => self.check_name(key, name, ctx)?,
+            TxBody::Unjail => self.registry.check_unjail(key, ctx.height)?,
+            TxBody::ProposeUpgrade { .. }
+            | TxBody::UpgradeReady { .. }
+            | TxBody::WithdrawReadiness { .. } => self.check_upgrade(signed, ctx)?,
+        }
+        Ok(())
+    }
+
+    fn validate_envelope(
+        &self,
+        signed: &SignedTransaction,
+        ctx: TxContext,
+    ) -> Result<Address, CoreError> {
         if !signed.verify(&self.chain_id) {
             return Err(CoreError::InvalidSignature);
         }
@@ -921,54 +981,7 @@ impl StateMachine {
             return Err(CoreError::Overflow);
         }
 
-        let key = &signed.tx.sender;
-        match &signed.tx.body {
-            TxBody::Transfer { recipient, value } => {
-                if *recipient != sender {
-                    let held = self.accounts.get(recipient).map_or(0, |a| a.balance);
-                    if held.checked_add(*value).is_none() {
-                        return Err(CoreError::Overflow);
-                    }
-                }
-            }
-            TxBody::Bond { kem_key, amount } => {
-                self.registry
-                    .check_bond(key, kem_key, *amount, self.min_bond()?)?;
-            }
-            TxBody::BeginUnbond { amount } => {
-                self.check_withdrawable(key, *amount, ctx.height)?;
-                self.registry
-                    .check_begin_unbond(key, *amount, self.release_height(ctx.height)?)?;
-            }
-            TxBody::AssetTransfer {
-                asset_id, value, ..
-            } => {
-                if ctx.protocol_version != upgrades::V6
-                    || self.protocol_version_at(ctx.height) != ctx.protocol_version
-                    || self.upgrades.v6.is_none()
-                    || *asset_id != assets::SECONDARY_ID
-                    || *value == 0
-                    || self.assets.balance(sender) < *value
-                {
-                    return Err(CoreError::InvalidAssetTransfer);
-                }
-                // Refuse a tip overflow before moving any secondary funds.
-                if let Some(proposer) = ctx.proposer.filter(|p| *p != sender) {
-                    let tip = self.fee_charge(signed, ctx)?.tip;
-                    self.accounts
-                        .get(&proposer)
-                        .map_or(0, |a| a.balance)
-                        .checked_add(tip)
-                        .ok_or(CoreError::Overflow)?;
-                }
-            }
-            TxBody::SetValidatorName { name } => self.check_name(key, name, ctx)?,
-            TxBody::Unjail => self.registry.check_unjail(key, ctx.height)?,
-            TxBody::ProposeUpgrade { .. }
-            | TxBody::UpgradeReady { .. }
-            | TxBody::WithdrawReadiness { .. } => self.check_upgrade(signed, ctx)?,
-        }
-        Ok(())
+        Ok(sender)
     }
 
     /// Refuse a withdrawal that reaches into stake still under a lock.
@@ -1033,6 +1046,9 @@ impl StateMachine {
             TxBody::BeginUnbond { amount } => {
                 let release = self.release_height(ctx.height)?;
                 self.registry.begin_unbond(key, *amount, release)?;
+            }
+            TxBody::RotateSigner { .. } => {
+                return Err(CoreError::InvalidUpgrade("signer rotation is inactive"))
             }
             TxBody::SetValidatorName { name } => {
                 self.metadata.names.insert(sender, name.clone());

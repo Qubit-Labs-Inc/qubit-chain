@@ -1,6 +1,6 @@
 # Validator signer rotation proposal
 
-Status: offline proof for [issue #29](https://github.com/Qubit-Labs-Inc/qubit-chain/issues/29). No transaction, activation height or operator action. Keep using your existing validator key.
+Status: offline proof for [issue #29](https://github.com/Qubit-Labs-Inc/qubit-chain/issues/29). Candidate transactions are for rehearsal only. No activation height or operator action. Keep using your existing validator key.
 
 The original registry key would retain authority over stake and signer changes. The current consensus signer would have no independent power to appoint its successor. On the first rotation the authority and current signer are the same key. Later the operator could keep the authority offline. Losing that authority still prevents future rotations. This design does not change account ownership, network identity or KEM keys.
 
@@ -28,3 +28,9 @@ The 8,572-byte proof contains the format and suite bytes, incoming key, authorit
 - Preserve the registry identity for voting weight, rewards, names, vesting and slashing. Use the signer assignment at the signed height for parent commits and historical evidence.
 - Rehearse the last old-key block, first new-key block, restart, checkpoint sync and replay. Keep signing journals intact and verify that an old signer cannot vote for the new epoch.
 - Review the authority model and agree on a protocol version through the [upgrade process](UPGRADES.md).
+
+## Signed transaction rehearsal
+
+The provisional body uses tag 32, an eight-byte little-endian effective height and the fixed proof. The authority signs the transaction including nonce, fee cap and tip. Only the next settled epoch can switch signers. The closing block still uses the old assignment. An incoming key cannot be a registry key or an earlier replacement.
+
+Run `cargo test --locked --release -p qubit-core --lib view_tests::rotation`. Live admission remains disabled. The preview checks the supplied pre-transaction state without consuming fees or a nonce.

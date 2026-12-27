@@ -1,6 +1,7 @@
 use crate::account::Address;
 use crate::account::Amount;
 use crate::codec::{Decode, Encode};
+use crate::rotation::RotationProof;
 use crate::CoreError;
 
 /// Separates transaction signatures from every other signed message type.
@@ -17,12 +18,17 @@ const TAG_PROPOSE: u8 = 4;
 const TAG_READY: u8 = 5;
 const TAG_WITHDRAW: u8 = 6;
 const TAG_NAME: u8 = 7;
+const TAG_ROTATE: u8 = 32;
 const TAG_ASSET_TRANSFER: u8 = 8;
 
 /// What a transaction does. The kind is part of the signed bytes, so a
 /// signature for one kind can never be replayed as another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TxBody {
+    RotateSigner {
+        first: u64,
+        proof: Box<RotationProof>,
+    },
     AssetTransfer {
         asset_id: u32,
         recipient: Address,
@@ -71,7 +77,7 @@ impl TxBody {
     pub fn is_staking(&self) -> bool {
         matches!(
             self,
-            Self::Bond { .. } | Self::BeginUnbond { .. } | Self::Unjail
+            Self::RotateSigner { .. } | Self::Bond { .. } | Self::BeginUnbond { .. } | Self::Unjail
         )
     }
 }
@@ -117,6 +123,11 @@ impl Encode for TxBody {
                 asset_id.encode(out);
                 recipient.0.encode(out);
                 value.encode(out);
+            }
+            Self::RotateSigner { first, proof } => {
+                TAG_ROTATE.encode(out);
+                first.encode(out);
+                out.extend_from_slice(&proof.to_bytes());
             }
             Self::SetValidatorName { name } => {
                 TAG_NAME.encode(out);
@@ -183,6 +194,16 @@ impl Decode for TxBody {
                     value,
                 }
             }
+            TAG_ROTATE => {
+                let (first, n) = u64::decode(&buf[off..])?;
+                off += n;
+                let raw = buf
+                    .get(off..off + RotationProof::LEN)
+                    .ok_or(CoreError::BufferTooShort)?;
+                let proof = Box::new(RotationProof::from_bytes(raw)?);
+                off += RotationProof::LEN;
+                Self::RotateSigner { first, proof }
+            }
             TAG_NAME => {
                 let (name, n) = crate::state::metadata::ValidatorName::decode(&buf[off..])?;
                 off += n;
@@ -247,6 +268,7 @@ impl Transaction {
             | TxBody::ProposeUpgrade { .. }
             | TxBody::UpgradeReady { .. }
             | TxBody::AssetTransfer { .. }
+            | TxBody::RotateSigner { .. }
             | TxBody::SetValidatorName { .. }
             | TxBody::WithdrawReadiness { .. } => 0,
         }
