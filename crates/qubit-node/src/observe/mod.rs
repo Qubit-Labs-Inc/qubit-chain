@@ -65,15 +65,23 @@ pub fn snapshot(consensus: &Mutex<ConsensusEngine>, registry: &HealthRegistry) -
             },
         })
         .collect();
+    // An intentional stop at an unknown version is visible immediately,
+    // before the ordinary stall timer could notice a quiet chain.
+    let upgrade_required = !state.supports_height(engine.finalized_height().saturating_add(1));
     drop(engine);
-    NodeHealth::assemble(
+    let mut health = NodeHealth::assemble(
         validator_id,
         is_member,
         &view,
         state_root,
         validators,
         registry,
-    )
+    );
+    if upgrade_required {
+        health.halted = true;
+        health.stalled = false;
+    }
+    health
 }
 
 /// One member of the current validator set, named by key because seat numbers
@@ -400,6 +408,18 @@ mod tests {
         assert_eq!(decoded.active_validators, 256);
         assert_eq!(decoded.absent_validators, 256);
         assert_eq!(decoded, h);
+    }
+
+    #[test]
+    fn unsupported_next_height_is_immediately_unhealthy() {
+        let (state, _) = qubit_core::dev_genesis();
+        let schedule = qubit_core::protocol::ProtocolSchedule::new(vec![(0, 1), (1, 4)]).unwrap();
+        let state = state.with_protocol_schedule(schedule);
+        let genesis = qubit_core::genesis_block(&state);
+        let engine = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+        let health = snapshot(&Mutex::new(engine), &HealthRegistry::new());
+        assert_eq!(health.status_label(), "HALTED");
+        assert!(!health.stalled);
     }
 
     fn sample() -> NodeHealth {

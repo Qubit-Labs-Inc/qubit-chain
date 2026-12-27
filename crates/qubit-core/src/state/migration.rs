@@ -3,7 +3,7 @@
 //! in snapshots records the transition only once that block has executed.
 use super::{CoreError, ProtocolSchedule, StateMachine, STAKING_VERSION};
 
-const LIVE_VERSION: u32 = 3;
+use super::upgrades::GOVERNANCE_VERSION as LIVE_VERSION;
 const TESTNET_ID: [u8; 32] = [
     0xaf, 0x0b, 0x09, 0xbe, 0xeb, 0xb1, 0x56, 0x7b, 0xc3, 0x3b, 0xc6, 0x88, 0x0b, 0x0d, 0xbb, 0x0f,
     0x8a, 0x59, 0x50, 0xc0, 0x63, 0xe7, 0x30, 0x3d, 0x51, 0xe6, 0x8d, 0xdd, 0xa0, 0x8d, 0x2f, 0xdc,
@@ -28,7 +28,7 @@ impl StateMachine {
     /// activation block's parent still has the old schedule.
     pub fn protocol_version_at(&self, height: u64) -> u32 {
         if self.live_activation().is_some_and(|first| height >= first) {
-            return LIVE_VERSION;
+            return self.protocol.version_at(height).max(LIVE_VERSION);
         }
         self.protocol.version_at(height)
     }
@@ -37,7 +37,8 @@ impl StateMachine {
     pub fn supports_height(&self, height: u64) -> bool {
         if let Some(first) = self.live_activation() {
             if height >= first {
-                return self.valid_activation(first);
+                return self.valid_activation(first)
+                    && self.protocol_version_at(height) == LIVE_VERSION;
             }
         }
         self.protocol.is_supported_at(height)
@@ -60,7 +61,24 @@ impl StateMachine {
         let valid = if finalized < first {
             entries == [(0, STAKING_VERSION)]
         } else {
-            entries == [(0, STAKING_VERSION), (first, LIVE_VERSION)]
+            let bootstrap = [(0, STAKING_VERSION), (first, LIVE_VERSION)];
+            match self.upgrades.scheduled {
+                Some(id) => {
+                    let p = self
+                        .upgrades
+                        .proposals
+                        .get(&id)
+                        .ok_or(CoreError::InvalidEncoding)?;
+                    if p.first == finalized.checked_add(1).ok_or(CoreError::Overflow)? {
+                        entries.len() == 3
+                            && entries.starts_with(&bootstrap)
+                            && entries[2] == (p.first, p.version)
+                    } else {
+                        p.first > finalized && entries == bootstrap
+                    }
+                }
+                None => entries == bootstrap,
+            }
         };
         if !self.valid_activation(first) || !valid {
             return Err(CoreError::InvalidEncoding);
@@ -74,8 +92,8 @@ impl StateMachine {
         };
         self.validate_upgrade_history(height.saturating_sub(1))?;
         if height == first {
-            // The first migration changes only the committed schedule. No
-            // account, bond, grant, validator key or snapshot layout changes.
+            // The new schedule enables the empty governance section.
+            // No account, bond, grant or validator key changes here.
             self.protocol =
                 ProtocolSchedule::new(vec![(0, STAKING_VERSION), (first, LIVE_VERSION)])
                     .map_err(|_| CoreError::InvalidEncoding)?;

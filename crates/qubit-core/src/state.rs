@@ -24,9 +24,11 @@ mod epoch;
 mod migration;
 mod restore;
 mod snapshot;
+pub mod upgrades;
 mod views;
 pub use epoch::ACTIVE_SET_HISTORY;
 pub use snapshot::StateSnapshot;
+use upgrades::{Upgrades, GOVERNANCE_VERSION};
 
 #[cfg(test)]
 mod activation_tests;
@@ -42,6 +44,8 @@ mod reward_tests;
 mod slashing_tests;
 #[cfg(test)]
 mod staking_tests;
+#[cfg(test)]
+mod upgrade_tests;
 #[cfg(test)]
 mod vesting_tests;
 #[cfg(test)]
@@ -95,6 +99,7 @@ pub struct StateMachine {
     chain_id: [u8; 32],
     /// Which rule set applies at which height.
     protocol: ProtocolSchedule,
+    upgrades: Upgrades,
     accounts: BTreeMap<Address, Account>,
     /// Bonded stake per validator, indexed by id.
     validator_bonds: Vec<Amount>,
@@ -131,6 +136,7 @@ impl StateMachine {
         Self {
             chain_id: derive_chain_id(network, &validator_set),
             protocol: ProtocolSchedule::default(),
+            upgrades: Upgrades::default(),
             validator_set,
             accounts: BTreeMap::new(),
             validator_bonds: vec![0; count],
@@ -926,6 +932,9 @@ impl StateMachine {
                     .check_begin_unbond(key, *amount, self.release_height(ctx.height)?)?;
             }
             TxBody::Unjail => self.registry.check_unjail(key, ctx.height)?,
+            TxBody::ProposeUpgrade { .. }
+            | TxBody::UpgradeReady { .. }
+            | TxBody::WithdrawReadiness { .. } => self.check_upgrade(signed, ctx)?,
         }
         Ok(())
     }
@@ -988,6 +997,9 @@ impl StateMachine {
                 self.registry.begin_unbond(key, *amount, release)?;
             }
             TxBody::Unjail => self.registry.unjail(key, ctx.height)?,
+            TxBody::ProposeUpgrade { .. }
+            | TxBody::UpgradeReady { .. }
+            | TxBody::WithdrawReadiness { .. } => self.record_upgrade(signed),
         }
 
         let sender_acct = self.accounts.entry(sender).or_default();
@@ -1055,6 +1067,9 @@ impl StateMachine {
         self.release_vested(height)?;
         if self.is_epoch_boundary(height) {
             self.run_epoch_boundary(height)?;
+            if protocol_version == GOVERNANCE_VERSION {
+                self.settle_upgrades(height)?;
+            }
         }
         Ok(())
     }
@@ -1101,7 +1116,12 @@ impl StateMachine {
     /// the layout does.
     pub fn state_root(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"qubit-state-root/v7");
+        if self.protocol.has_governance() {
+            buf.extend_from_slice(b"qubit-state-root/v8");
+            self.upgrades.encode(&mut buf);
+        } else {
+            buf.extend_from_slice(b"qubit-state-root/v7");
+        }
         self.chain_id.encode(&mut buf);
 
         let activations = self.protocol.activations();
@@ -1280,6 +1300,7 @@ impl StateMachine {
         StateSnapshot {
             chain_id: self.chain_id,
             protocol: self.protocol.clone(),
+            upgrades: self.upgrades.clone(),
             accounts,
             validator_bonds: self.validator_bonds.clone(),
             applied_evidence_hashes,
@@ -1300,6 +1321,9 @@ impl StateMachine {
         snapshot: StateSnapshot,
     ) -> Result<Self, CoreError> {
         snapshot.staking.validate()?;
+        if !snapshot.protocol.has_governance() && snapshot.upgrades != Upgrades::default() {
+            return Err(CoreError::InvalidEncoding);
+        }
         for g in &snapshot.grants {
             g.validate()?;
         }
@@ -1325,6 +1349,7 @@ impl StateMachine {
             // change to the validator set.
             chain_id: snapshot.chain_id,
             protocol: snapshot.protocol,
+            upgrades: snapshot.upgrades,
             validator_set,
             accounts,
             validator_bonds: snapshot.validator_bonds,
