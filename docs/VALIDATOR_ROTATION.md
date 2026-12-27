@@ -1,0 +1,30 @@
+# Validator signer rotation proposal
+
+Status: offline proof for [issue #29](https://github.com/Qubit-Labs-Inc/qubit-chain/issues/29). No transaction, activation height or operator action. Keep using your existing validator key.
+
+The original registry key would retain authority over stake and signer changes. The current consensus signer would have no independent power to appoint its successor. On the first rotation the authority and current signer are the same key. Later the operator could keep the authority offline. Losing that authority still prevents future rotations. This design does not change account ownership, network identity or KEM keys.
+
+## Offline exchange
+
+Both operators must independently confirm the chain, registry authority, current signer, current generation (initially zero), target epoch start height and incoming public key. Each signs locally. Only signatures and public material need to move between machines. A verifier reconstructs the context independently of the submitted proof.
+
+The signing message concatenates the following fields without padding or length prefixes. All keys are raw ML-DSA-65 public keys.
+
+| Field | Encoding |
+| --- | --- |
+| Domain | ASCII `qubit/validator-signer-rotation`, no terminator |
+| Format, suite, role | Three bytes. Format 1, suite 1 for ML-DSA-65, role 1 for authority or 2 for incoming signer |
+| Chain ID | 32 bytes |
+| Authority, current signer | 1,952 bytes each |
+| Current generation, effective height | Two little-endian unsigned 64-bit integers |
+| Incoming signer | 1,952 bytes |
+
+The 8,572-byte proof contains the format and suite bytes, incoming key, authority signature and incoming signature in that order. Each signature occupies 3,309 bytes. The proof carries no height or generation. Verification only establishes agreement on the supplied context. Repeated verification against an unchanged context will succeed.
+
+## Before any activation
+
+- Define the fee, submission deadline, duplicate handling, cancellation and key reuse policy. Reject an incoming signer already assigned or pending elsewhere.
+- Commit pending assignments and generations in the state root and snapshots. Enforce a future epoch boundary and consume a generation once. Account for the proof size in admission limits.
+- Preserve the registry identity for voting weight, rewards, names, vesting and slashing. Use the signer assignment at the signed height for parent commits and historical evidence.
+- Rehearse the last old-key block, first new-key block, restart, checkpoint sync and replay. Keep signing journals intact and verify that an old signer cannot vote for the new epoch.
+- Review the authority model and agree on a protocol version through the [upgrade process](UPGRADES.md).

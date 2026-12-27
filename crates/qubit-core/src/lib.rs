@@ -18,6 +18,7 @@ pub mod keyfile;
 pub mod minting;
 pub mod protocol;
 pub mod registry;
+pub mod rotation;
 pub mod snapshot;
 pub mod state;
 pub mod transaction;
