@@ -20,6 +20,9 @@ use crate::validator::{
 };
 use crate::validator_set::ValidatorSetKeys;
 
+// Remove this allowance when a protocol version starts using the ledger.
+#[cfg_attr(not(test), allow(dead_code))]
+mod assets;
 mod epoch;
 pub mod metadata;
 mod migration;
