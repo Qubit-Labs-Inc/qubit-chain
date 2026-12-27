@@ -107,7 +107,7 @@ The v4 proposal must name the SHA3-256 digest of the exact bytes of [v4.manifest
 
 The last v3 block includes ordinary epoch settlement and commits the schedule. It still uses snapshot schema 12 and root format 8. At the first v4 block the node checks the scheduled proposal, height, version and digest. On a working copy it replaces the completed round with a permanent approval record containing the proposal ID, release digest and first height. The migration leaves all other state intact. Normal block processing then continues. The resulting state uses schema 13 and root format 9.
 
-A node restarting from the last v3 block repeats the migration when it verifies the first v4 block. Later restarts check the saved approval against the schedule and embedded manifest. Future rounds can propose v5. **This build cannot execute v5.**
+A node restarting from the last v3 block repeats the migration when it verifies the first v4 block. Later restarts check the saved approval against the schedule and embedded manifest. Once v4 is active, validators can propose v5. Neither v4 nor v5 has a public activation height in this build.
 
 ### Repeat the mixed-binary rehearsal
 
@@ -120,3 +120,25 @@ python3 scripts/rehearse-v4.py
 The script builds #21 and HEAD in temporary directories. Both disposable builds use v2 at genesis and v3 at block 251 with 250-block epochs. It uses development keys and loopback ports 33000–33003, 34000–34003, 35000–35003 and 36000–36003. Keep those ports free. The temporary binaries and state are removed on exit.
 
 Four old processes start. Three restart one at a time on the new build and signal readiness. The fourth stays on v3 through block 750. The other three must finalize v4 blocks without it. The script checks the old validator's last block, balances after epoch settlement, a late upgrade using the same database, a second restart, and matching block hashes and state roots across the boundary. Normal consensus timeouts may delay individual blocks when the old proposer misses a turn.
+
+## V5 draft for validator names and block time
+
+V5 requires its own proposal under v4 with the SHA3-256 digest of [v5.manifest](../crates/qubit-core/src/state/v5.manifest). The first v5 block preserves the v4 approval, records the new approval, clears the completed round and initializes the name map and block time. Snapshot schema 14 and state root format 10 start here. This build cannot execute v6.
+
+### Set or change a name after activation
+
+Run on the validator's own host with its existing key file and local RPC address.
+
+```sh
+qubit-node wallet set-name --rpc "$RPC" --key-file "$KEY" --name North_1
+```
+
+A bonded, non-banned key can set its own name. The normal transaction fee comes from the liquid balance. No stake moves. Repeat the command with a different name to rename. An unchanged name is rejected. Labels are case-sensitive and contain 3–32 ASCII letters, digits, underscores, dots or hyphens. They can repeat across keys. The label follows the address through seat changes and disappears when the validator leaves the registry after withdrawal. Names are public and past values remain in block history.
+
+### Time rules
+
+A new proposal uses the proposer's Unix clock in milliseconds or the previous timestamp plus one millisecond, whichever is greater. The first v5 block starts a new time sequence. All v5 timestamps must be within UTC calendar years 2026–9999. Live validators refuse proposals over 30 seconds ahead of their own clocks. Keep clocks synchronized. A slow proposer can miss its turn and another validator can propose in a later round.
+
+Certified history replays using only the header and the previous time committed in state. Replay never compares historical blocks to the local clock. There is no limit on elapsed time after an outage. Time is approximate and can lag. Heights still control rewards, unlocks, epochs and upgrades.
+
+To exercise both transitions with disposable keys, run `python3 scripts/rehearse-v4.py --v5` from a committed checkout. The test registers the same label on two validators, renames one, restarts a node and compares timestamps, hashes and state roots across all four nodes.

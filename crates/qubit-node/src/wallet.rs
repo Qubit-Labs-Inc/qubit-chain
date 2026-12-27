@@ -16,7 +16,7 @@ use qubit_crypto::{DsaKeypair, KEM_PUBKEY_LEN};
 
 use qubit_node::rpc::{self, StakeStatus};
 
-const USAGE: &str = "usage: qubit-node wallet <address|balance|send|bond|unbond|unjail|stake|propose-upgrade|ready|withdraw-readiness> ...";
+const USAGE: &str = "usage: qubit-node wallet <address|balance|send|bond|unbond|unjail|stake|set-name|propose-upgrade|ready|withdraw-readiness> ...";
 
 /// Who signs. A dev account is only a signing key. A validator's key file or a
 /// dev validator also carries the transport key a Bond must register.
@@ -44,7 +44,9 @@ pub fn run_wallet() -> Result<(), String> {
         "unbond" => wallet_unbond(&flags),
         "unjail" => wallet_unjail(&flags),
         "stake" => wallet_stake(&flags),
-        "propose-upgrade" | "ready" | "withdraw-readiness" => wallet_upgrade(command, &flags),
+        "set-name" | "propose-upgrade" | "ready" | "withdraw-readiness" => {
+            wallet_validator_action(command, &flags)
+        }
         other => Err(format!("unknown wallet subcommand: {other}")),
     }
 }
@@ -205,7 +207,7 @@ fn wallet_unjail(flags: &Flags) -> Result<(), String> {
     })
 }
 
-fn wallet_upgrade(command: &str, flags: &Flags) -> Result<(), String> {
+fn wallet_validator_action(command: &str, flags: &Flags) -> Result<(), String> {
     let digest = |name: &str| -> Result<[u8; 32], String> {
         let raw = flags.need(name)?;
         if raw.len() != 64 || !raw.is_ascii() {
@@ -216,6 +218,10 @@ fn wallet_upgrade(command: &str, flags: &Flags) -> Result<(), String> {
             .map_err(|_| format!("invalid --{name}"))
     };
     let body = match command {
+        "set-name" => TxBody::SetValidatorName {
+            name: qubit_core::state::metadata::ValidatorName::parse(flags.need("name")?)
+                .map_err(|_| "name must be 3-32 ASCII letters, digits, _, . or -")?,
+        },
         "propose-upgrade" => TxBody::ProposeUpgrade {
             version: flags
                 .need("version")?
@@ -233,7 +239,7 @@ fn wallet_upgrade(command: &str, flags: &Flags) -> Result<(), String> {
         "withdraw-readiness" => TxBody::WithdrawReadiness {
             proposal: digest("proposal")?,
         },
-        _ => return Err("unknown upgrade command".into()),
+        _ => return Err("unknown validator command".into()),
     };
     if flags.get("seed").is_some() {
         return Err("use a validator key".into());
@@ -298,15 +304,20 @@ fn submit(
     let chain_id = info.chain_id;
     let (_, nonce) = rpc::rpc_get_account(rpc_addr, signer.address())?;
     let mut body = build(signer.dsa.public.0, nonce);
+    if matches!(body.body, TxBody::SetValidatorName { .. })
+        && info.protocol_version != qubit_core::state::upgrades::V5
+    {
+        return Err("setting a validator name requires protocol v5".into());
+    }
     if matches!(
         body.body,
         TxBody::ProposeUpgrade { .. }
             | TxBody::UpgradeReady { .. }
             | TxBody::WithdrawReadiness { .. }
-    ) && !(qubit_core::state::upgrades::GOVERNANCE_VERSION..=qubit_core::state::upgrades::V4)
+    ) && !(qubit_core::state::upgrades::GOVERNANCE_VERSION..=qubit_core::state::upgrades::V5)
         .contains(&info.protocol_version)
     {
-        return Err("upgrade transactions require protocol v3 or v4".into());
+        return Err("upgrade transactions require protocol v3 through v5".into());
     }
     (body.fee_cap, body.tip) = flags.fees(&info)?;
     let sig = signer.dsa.sign(&body.signing_bytes(&chain_id));

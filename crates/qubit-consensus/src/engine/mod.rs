@@ -20,6 +20,7 @@
 //! private items visible to descendants); cross-module helper methods are
 //! `pub(crate)` so siblings can call them without widening the public API.
 
+mod clock;
 mod finalize;
 mod journal;
 mod liveness;

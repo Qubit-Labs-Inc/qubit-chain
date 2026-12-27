@@ -67,6 +67,9 @@ fn it_answers_with_the_documented_fields() {
     let (code, block) = request(addr, "GET /v1/blocks/0");
     assert_eq!(code, 200);
     assert!(block.contains("\"proposer\":null,"), "{block}");
+    assert!(block.contains(r#""timestamp":null"#));
+    let (_, latest) = request(addr, "GET /v1/blocks?limit=1");
+    assert_eq!(latest, format!("{{\"blocks\":[{block}]}}"));
     let (_, page) = request(addr, "GET /v1/blocks?limit=5&before=1");
     assert_eq!(page, format!("{{\"blocks\":[{block}]}}"));
 

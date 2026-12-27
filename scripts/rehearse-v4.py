@@ -1,4 +1,5 @@
 """Build two disposable Linux binaries and run the v3 to v4 transition on loopback."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -45,7 +46,7 @@ def api(i=0, path="upgrades"):
         return json.load(response)
 
 
-def rehearse(work, old, new, digest):
+def rehearse(work, old, new, digest, v5_digest=None):
     nodes = {}
 
     def start(i, binary):
@@ -132,6 +133,43 @@ def rehearse(work, old, new, digest):
                 peer = api(i, path)
                 assert peer["hash"] == previous and peer["state_root"] == block["state_root"]
         print("PASS through 780", previous)
+        if v5_digest is not None:
+            def name(i, address):
+                entries = api(i, "validators")["validators"]
+                return next(v["name"] for v in entries if v["address"] == address)
+
+            target = api()["proposal_target"]
+            proposal = wallet("propose-upgrade", "--dev-validator", "0", "--version", "5",
+                              "--first", str(target), "--release", v5_digest).split("=")[-1]
+            until(lambda s: s["proposals"] and s["proposals"][0]["id"] == proposal)
+            for i in range(3):
+                wallet("ready", "--dev-validator", str(i), "--proposal", proposal)
+            status = until(lambda s: s["height"] >= target + 2)
+            assert status["v5_approval"] == dict(first=target, release=v5_digest, proposal=proposal)
+            assert status["v4_approval"] == approval
+            assert api(0, f"blocks/{target-1}")["timestamp"] is None
+            assert name(0, addresses[0]) is None
+            for i in (0, 1):
+                wallet("set-name", "--dev-validator", str(i), "--name", "North_1")
+            until(lambda s: all(name(0, a) == "North_1" for a in addresses[:2]))
+            wallet("set-name", "--dev-validator", "0", "--name", "North-2.test")
+            until(lambda s: name(0, addresses[0]) == "North-2.test")
+            roll(0)
+            until(lambda s: all(api(i)["height"] >= target + 15 for i in IDS))
+            for i in IDS:
+                assert name(i, addresses[0]) == "North-2.test"
+                assert name(i, addresses[1]) == "North_1"
+                assert name(i, addresses[2]) is None
+            previous = 0
+            for h in range(target, target + 16):
+                blocks = [api(i, f"blocks/{h}") for i in IDS]
+                assert len({(b["hash"], b["timestamp"], b["state_root"]) for b in blocks}) == 1
+                stamp = blocks[0]["timestamp"]
+                assert previous < stamp and abs(time.time()*1000 - stamp) < 120_000
+                previous = stamp
+            assert api(0, "blocks?limit=1")["blocks"][0]["timestamp"] >= previous
+            print("PASS v5 at", target, "names, rename, restart and timestamps", previous)
+
     finally:
         for node in nodes.values():
             node.terminate()
@@ -146,9 +184,14 @@ def rehearse(work, old, new, digest):
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run without -O to enable assertions")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--v5", action="store_true", help="continue into v5 and test names and time")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         old = build(work / "old", BASE)
         new = build(work / "new", "HEAD")
         manifest = work / "new/crates/qubit-core/src/state/v4.manifest"
-        rehearse(work, old, new, hashlib.sha3_256(manifest.read_bytes()).hexdigest())
+        v5 = manifest.with_name("v5.manifest")
+        digest = hashlib.sha3_256(v5.read_bytes()).hexdigest() if args.v5 else None
+        rehearse(work, old, new, hashlib.sha3_256(manifest.read_bytes()).hexdigest(), digest)

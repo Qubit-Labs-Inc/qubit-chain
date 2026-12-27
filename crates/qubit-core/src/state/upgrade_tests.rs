@@ -56,7 +56,13 @@ fn restart(sm: &StateMachine, h: u64) -> StateMachine {
     let snap = ChainSnapshot::new(h, [1; 32], sm.export_snapshot(), vec![], vec![]);
     assert_eq!(
         snap.schema_version,
-        if sm.upgrades.v4.is_some() { 13 } else { 12 }
+        if sm.upgrades.v5.is_some() {
+            14
+        } else if sm.upgrades.v4.is_some() {
+            13
+        } else {
+            12
+        }
     );
     let mut bytes = vec![];
     snap.encode(&mut bytes);
@@ -272,4 +278,93 @@ fn v4_keeps_receipt_through_cancellation_and_stops_before_v5() {
     assert_eq!(sm.upgrades.v4, receipt);
     assert_eq!(sm.protocol_version_at(71), 5);
     assert!(!sm.supports_height(71));
+}
+
+#[test]
+fn v5_names_and_time_survive_restart_and_the_next_round() {
+    let (mut sm, _) = approved();
+    sm.migrate_for_block(41).unwrap();
+    let set = |s| TxBody::SetValidatorName {
+        name: metadata::ValidatorName::parse(s).unwrap(),
+    };
+    assert!(submit(&mut sm, 0, 42, set("Node01")).is_err());
+    let proposal = submit(
+        &mut sm,
+        0,
+        42,
+        TxBody::ProposeUpgrade {
+            version: 5,
+            release: upgrades::v5_release(),
+            first: 61,
+        },
+    )
+    .unwrap();
+    for id in 0..3 {
+        submit(&mut sm, id, 43, TxBody::UpgradeReady { proposal }).unwrap();
+    }
+    sm.settle_staking(50, 4).unwrap();
+    sm.settle_staking(60, 4).unwrap();
+    let mut sm = restart(&sm, 60);
+    assert!(sm.supports_height(61));
+    sm.migrate_for_block(61).unwrap();
+    let time = 1_800_000_000_000;
+    sm.metadata.record_time(time).unwrap();
+    let old = sm.export_snapshot();
+    assert!(submit(&mut sm, 6, 61, set("Node01")).is_err());
+    assert_eq!(old, sm.export_snapshot());
+    for id in 0..2 {
+        submit(&mut sm, id, 61, set("Node01")).unwrap();
+    }
+    let mut sm = restart(&sm, 61);
+    let before = sm.export_snapshot();
+    assert!(submit(&mut sm, 0, 62, set("Node01")).is_err());
+    for bad in [62, time, time - 1, u64::MAX] {
+        assert!(sm.metadata.record_time(bad).is_err());
+    }
+    assert_eq!(before, sm.export_snapshot());
+    sm.metadata.record_time(time + 1).unwrap();
+    submit(&mut sm, 0, 62, set("New-name_2.0")).unwrap();
+    let key = |i| dev_validator_keypair(i).public.0;
+    assert_eq!(sm.validator_name(&key(0)), Some("New-name_2.0"));
+    assert_eq!(sm.validator_name(&key(1)), Some("Node01"));
+    assert_eq!(sm.validator_name(&key(2)), None);
+    assert_eq!(before.registry, sm.export_snapshot().registry);
+    submit(
+        &mut sm,
+        0,
+        63,
+        TxBody::ProposeUpgrade {
+            version: 6,
+            release: [42; 32],
+            first: 81,
+        },
+    )
+    .unwrap();
+    sm.settle_staking(70, 5).unwrap();
+    let mut sm = restart(&sm, 70);
+    assert!(sm.upgrades.proposals.is_empty());
+    assert_eq!(sm.last_timestamp_ms(), time + 1);
+    assert_eq!(sm.validator_name(&key(0)), Some("New-name_2.0"));
+    let amount = sm.registry.get(&key(0)).unwrap().bonded;
+    sm.registry.begin_unbond(&key(0), amount, 72).unwrap();
+    sm.release_matured_stake(72).unwrap();
+    assert_eq!(sm.validator_name(&key(0)), None);
+    assert_eq!(restart(&sm, 72).validator_name(&key(1)), Some("Node01"));
+}
+
+#[test]
+fn names_are_bounded_and_canonical() {
+    use metadata::ValidatorName;
+    for bad in ["", "ab", "a b", "Node/1", "abé", "x\ny", &"a".repeat(33)] {
+        assert!(ValidatorName::parse(bad).is_err());
+    }
+    for valid in ["a_1", &"Z".repeat(32)] {
+        let name = ValidatorName::parse(valid).unwrap();
+        let mut bytes = vec![];
+        name.encode(&mut bytes);
+        assert_eq!(ValidatorName::decode(&bytes).unwrap(), (name, bytes.len()));
+        bytes.pop();
+        assert!(ValidatorName::decode(&bytes).is_err());
+    }
+    assert!(ValidatorName::decode(&[3, 0xff, 0, 1]).is_err());
 }
