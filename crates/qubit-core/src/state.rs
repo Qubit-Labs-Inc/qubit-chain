@@ -21,6 +21,7 @@ use crate::validator::{
 use crate::validator_set::ValidatorSetKeys;
 
 mod epoch;
+pub mod metadata;
 mod migration;
 mod restore;
 mod snapshot;
@@ -100,6 +101,7 @@ pub struct StateMachine {
     /// Which rule set applies at which height.
     protocol: ProtocolSchedule,
     upgrades: Upgrades,
+    metadata: metadata::Metadata,
     accounts: BTreeMap<Address, Account>,
     /// Bonded stake per validator, indexed by id.
     validator_bonds: Vec<Amount>,
@@ -137,6 +139,7 @@ impl StateMachine {
             chain_id: derive_chain_id(network, &validator_set),
             protocol: ProtocolSchedule::default(),
             upgrades: Upgrades::default(),
+            metadata: Default::default(),
             validator_set,
             accounts: BTreeMap::new(),
             validator_bonds: vec![0; count],
@@ -413,6 +416,9 @@ impl StateMachine {
         // Both preview and finalization run on a disposable copy. Never
         // migrate at startup or mutate the already certified parent root.
         self.migrate_for_block(height)?;
+        if expected >= upgrades::V5 {
+            self.metadata.record_time(block.header.timestamp)?;
+        }
         self.apply_evidence(&block.evidence, height, expected)?;
 
         let ctx = TxContext {
@@ -931,6 +937,7 @@ impl StateMachine {
                 self.registry
                     .check_begin_unbond(key, *amount, self.release_height(ctx.height)?)?;
             }
+            TxBody::SetValidatorName { name } => self.check_name(key, name, ctx)?,
             TxBody::Unjail => self.registry.check_unjail(key, ctx.height)?,
             TxBody::ProposeUpgrade { .. }
             | TxBody::UpgradeReady { .. }
@@ -995,6 +1002,9 @@ impl StateMachine {
             TxBody::BeginUnbond { amount } => {
                 let release = self.release_height(ctx.height)?;
                 self.registry.begin_unbond(key, *amount, release)?;
+            }
+            TxBody::SetValidatorName { name } => {
+                self.metadata.names.insert(sender, name.clone());
             }
             TxBody::Unjail => self.registry.unjail(key, ctx.height)?,
             TxBody::ProposeUpgrade { .. }
@@ -1067,7 +1077,7 @@ impl StateMachine {
         self.release_vested(height)?;
         if self.is_epoch_boundary(height) {
             self.run_epoch_boundary(height)?;
-            if (GOVERNANCE_VERSION..=upgrades::V4).contains(&protocol_version) {
+            if (GOVERNANCE_VERSION..=upgrades::V5).contains(&protocol_version) {
                 self.settle_upgrades(height)?;
             }
         }
@@ -1095,10 +1105,13 @@ impl StateMachine {
     /// Return withdrawn stake whose lock has run out to its owners' accounts.
     fn release_matured_stake(&mut self, height: u64) -> Result<(), CoreError> {
         for (key, amount) in self.registry.release_matured(height) {
-            let account = self
-                .accounts
-                .entry(Address::from_public_key(&key))
-                .or_default();
+            let address = Address::from_public_key(&key);
+            // A fully released key leaves the registry. Its label must not
+            // outlive that entry or a later bond would inherit stale data.
+            if self.registry.get(&key).is_none() {
+                self.metadata.names.remove(&address);
+            }
+            let account = self.accounts.entry(address).or_default();
             account.balance = account
                 .balance
                 .checked_add(amount)
@@ -1117,12 +1130,17 @@ impl StateMachine {
     pub fn state_root(&self) -> [u8; 32] {
         let mut buf = Vec::new();
         if self.protocol.has_governance() {
-            buf.extend_from_slice(if self.upgrades.v4.is_some() {
+            buf.extend_from_slice(if self.upgrades.v5.is_some() {
+                &b"qubit-state-root/v10"[..]
+            } else if self.upgrades.v4.is_some() {
                 b"qubit-state-root/v9"
             } else {
                 b"qubit-state-root/v8"
             });
             self.upgrades.encode(&mut buf);
+            if self.upgrades.v5.is_some() {
+                self.metadata.encode(&mut buf);
+            }
         } else {
             buf.extend_from_slice(b"qubit-state-root/v7");
         }
@@ -1305,6 +1323,7 @@ impl StateMachine {
             chain_id: self.chain_id,
             protocol: self.protocol.clone(),
             upgrades: self.upgrades.clone(),
+            metadata: self.metadata.clone(),
             accounts,
             validator_bonds: self.validator_bonds.clone(),
             applied_evidence_hashes,
@@ -1325,6 +1344,23 @@ impl StateMachine {
         snapshot: StateSnapshot,
     ) -> Result<Self, CoreError> {
         snapshot.staking.validate()?;
+        if snapshot.upgrades.v5.is_some() {
+            let names = &snapshot.metadata.names;
+            if snapshot.metadata.timestamp == 0
+                || names.len() > snapshot.registry.len()
+                || (!names.is_empty()
+                    && snapshot
+                        .registry
+                        .iter()
+                        .filter(|(key, _)| names.contains_key(&Address::from_public_key(*key)))
+                        .count()
+                        != names.len())
+            {
+                return Err(CoreError::InvalidEncoding);
+            }
+        } else if snapshot.metadata != metadata::Metadata::default() {
+            return Err(CoreError::InvalidEncoding);
+        }
         if !snapshot.protocol.has_governance() && snapshot.upgrades != Upgrades::default() {
             return Err(CoreError::InvalidEncoding);
         }
@@ -1354,6 +1390,7 @@ impl StateMachine {
             chain_id: snapshot.chain_id,
             protocol: snapshot.protocol,
             upgrades: snapshot.upgrades,
+            metadata: snapshot.metadata,
             validator_set,
             accounts,
             validator_bonds: snapshot.validator_bonds,

@@ -224,7 +224,11 @@ impl ConsensusEngine {
                 prev_hash: self.last_finalized_hash,
                 state_root: [0u8; 32],
                 proposer: self.proposer_now(),
-                timestamp: self.height,
+                timestamp: clock::propose(
+                    ctx.protocol_version,
+                    self.height,
+                    self.state.last_timestamp_ms(),
+                )?,
             },
             transactions: txs,
             evidence,

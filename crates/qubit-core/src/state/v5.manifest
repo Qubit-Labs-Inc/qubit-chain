@@ -1,0 +1,8 @@
+qubit/protocol/5
+parent=4
+snapshot=14
+state-root=10
+names=3-32-ascii-alnum-underscore-dot-hyphen
+timestamp=unix-ms-increasing-live-future-30000ms
+name-policy=bonded-nonbanned-nonunique-normal-fee-remove-on-registry-exit
+timestamp-range-ms=1767225600000..253402300799999

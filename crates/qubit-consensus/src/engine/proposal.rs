@@ -12,7 +12,14 @@ impl ConsensusEngine {
     }
 
     pub(crate) fn handle_proposal(&mut self, proposal: SignedProposal) -> Vec<ConsensusEvent> {
-        if proposal.height != self.height {
+        if proposal.height != self.height
+            || (self.state.protocol_version_at(self.height) >= qubit_core::state::upgrades::V5
+                && proposal.block.header.height != self.height)
+            || !clock::accepts(
+                self.state.protocol_version_at(self.height),
+                proposal.block.header.timestamp,
+            )
+        {
             return Vec::new();
         }
         if proposal.round < self.round {

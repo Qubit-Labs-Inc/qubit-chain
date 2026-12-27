@@ -1,5 +1,7 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CoreError {
+    InvalidTimestamp,
+    InvalidValidatorName,
     InvalidEncoding,
     InvalidUpgrade(&'static str),
     /// The node's pending-transaction pool turned the transaction away (full,

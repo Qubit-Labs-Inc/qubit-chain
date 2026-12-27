@@ -11,6 +11,11 @@ use CoreError::InvalidUpgrade;
 
 pub const GOVERNANCE_VERSION: u32 = 3;
 pub const V4: u32 = 4;
+pub const V5: u32 = 5;
+
+pub fn v5_release() -> [u8; 32] {
+    qubit_crypto::hash256(include_bytes!("v5.manifest"))
+}
 
 /// The same protocol manifest is embedded across operating systems.
 pub fn v4_release() -> [u8; 32] {
@@ -37,6 +42,7 @@ pub struct UpgradeProposal {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Upgrades {
     pub v4: Option<Approval>,
+    pub v5: Option<Approval>,
     pub proposals: BTreeMap<Id, UpgradeProposal>,
     pub votes: BTreeMap<Address, Id>,
     /// The sole candidate that survived the first tally.
@@ -64,14 +70,16 @@ impl StateMachine {
         signed: &SignedTransaction,
         ctx: TxContext,
     ) -> Result<(), CoreError> {
-        if !(GOVERNANCE_VERSION..=V4).contains(&ctx.protocol_version)
+        if !(GOVERNANCE_VERSION..=V5).contains(&ctx.protocol_version)
             || self.protocol_version_at(ctx.height) != ctx.protocol_version
         {
-            return Err(InvalidUpgrade("requires protocol v3 or v4"));
+            return Err(InvalidUpgrade("requires protocol v3 through v5"));
         }
-        // The mempool can still contain a v3 withdrawal when selecting
-        // transactions for the first v4 block. Its round has already closed.
-        if ctx.protocol_version == V4 && self.upgrades.v4.is_none() {
+        // The mempool can still contain a withdrawal when selecting
+        // transactions for the activation block. Its round has already closed.
+        if (ctx.protocol_version == V4 && self.upgrades.v4.is_none())
+            || (ctx.protocol_version == V5 && self.upgrades.v5.is_none())
+        {
             return Err(InvalidUpgrade("previous upgrade round ended"));
         }
         let key = &signed.tx.sender;
@@ -187,6 +195,7 @@ impl StateMachine {
         let Some(id) = winner else {
             self.upgrades = Upgrades {
                 v4: self.upgrades.v4.take(),
+                v5: self.upgrades.v5.take(),
                 ..Upgrades::default()
             };
             return Ok(());
@@ -233,9 +242,11 @@ impl Encode for Upgrades {
             id.encode(out);
         }
         // Preserve v3 bytes, including the last block before activation.
-        let flags = u8::from(self.scheduled.is_some()) | (u8::from(self.v4.is_some()) << 1);
+        let flags = u8::from(self.scheduled.is_some())
+            | (u8::from(self.v4.is_some()) << 1)
+            | (u8::from(self.v5.is_some()) << 2);
         flags.encode(out);
-        if let Some(a) = &self.v4 {
+        for a in [&self.v4, &self.v5].into_iter().flatten() {
             a.proposal.encode(out);
             a.release.encode(out);
             a.first.encode(out);
@@ -296,24 +307,36 @@ impl Decode for Upgrades {
             u.votes.insert(address, id);
         }
         let flags = take!(u8);
-        if flags > 3 || (flags & 1 != 0 && proposals != 1) {
+        if flags > 7 || (flags & 4 != 0 && flags & 2 == 0) || (flags & 1 != 0 && proposals != 1) {
             return Err(CoreError::InvalidEncoding);
         }
         if flags & 1 != 0 {
             u.scheduled = u.proposals.keys().next().copied();
         }
-        if flags & 2 != 0 {
+        for (bit, slot, digest) in [
+            (2, &mut u.v4, v4_release as fn() -> Id),
+            (4, &mut u.v5, v5_release),
+        ] {
+            if flags & bit == 0 {
+                continue;
+            }
             let a = Approval {
                 proposal: take!(Id),
                 release: take!(Id),
                 first: take!(u64),
             };
-            if a.release != v4_release() || a.first <= 1 || a.first == u64::MAX {
+            if a.release != digest() || a.first <= 1 || a.first == u64::MAX {
                 return Err(CoreError::InvalidEncoding);
             }
-            u.v4 = Some(a);
+            *slot = Some(a);
         }
-        let target = if u.v4.is_some() { V4 + 1 } else { V4 };
+        let target = if u.v5.is_some() {
+            V5 + 1
+        } else if u.v4.is_some() {
+            V4 + 1
+        } else {
+            V4
+        };
         if u.proposals.values().any(|p| p.version != target) {
             return Err(CoreError::InvalidEncoding);
         }

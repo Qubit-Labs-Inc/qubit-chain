@@ -194,6 +194,12 @@ impl Api {
         let known = |json: fn(&ValidatorKey) -> Json| proposer.as_ref().map(json);
         object([
             ("height", header.height.into()),
+            (
+                "timestamp",
+                (header.protocol_version >= qubit_core::state::upgrades::V5)
+                    .then_some(header.timestamp)
+                    .into(),
+            ),
             ("hash", Json::hex(&block.hash())),
             ("parent_hash", Json::hex(&header.prev_hash)),
             ("state_root", Json::hex(&header.state_root)),
@@ -239,26 +245,23 @@ impl Api {
                 ),
             ])
         }));
+        let approval = |a: &qubit_core::state::upgrades::Approval| {
+            object([
+                ("proposal", Json::hex(&a.proposal)),
+                ("release", Json::hex(&a.release)),
+                ("first", a.first.into()),
+            ])
+        };
         let accepting = (qubit_core::state::upgrades::GOVERNANCE_VERSION
-            ..=qubit_core::state::upgrades::V4)
+            ..=qubit_core::state::upgrades::V5)
             .contains(&version)
             && u.scheduled.is_none();
         object([
             ("height", height.into()),
             ("next_version", u64::from(version).into()),
             ("v3_activation", state.live_activation().into()),
-            (
-                "v4_approval",
-                u.v4.as_ref()
-                    .map(|a| {
-                        object([
-                            ("proposal", Json::hex(&a.proposal)),
-                            ("release", Json::hex(&a.release)),
-                            ("first", a.first.into()),
-                        ])
-                    })
-                    .into(),
-            ),
+            ("v4_approval", u.v4.as_ref().map(approval).into()),
+            ("v5_approval", u.v5.as_ref().map(approval).into()),
             ("upgrade_required", (!state.supports_height(next)).into()),
             (
                 "proposal_target",
@@ -295,6 +298,7 @@ impl Api {
             };
             object([
                 ("id", id_json(key)),
+                ("name", state.validator_name(key).into()),
                 ("address", address_json(key)),
                 ("status", status.into()),
                 ("seat", seat.map(|s| s as u64).into()),
@@ -356,6 +360,7 @@ fn transaction_json(signed: &SignedTransaction) -> Json {
         TxBody::Bond { amount, .. } => ("bond", None, Some(*amount)),
         TxBody::BeginUnbond { amount } => ("unbond", None, Some(*amount)),
         TxBody::Unjail => ("unjail", None, None),
+        TxBody::SetValidatorName { .. } => ("set_validator_name", None, None),
         TxBody::ProposeUpgrade { .. } => ("propose_upgrade", None, None),
         TxBody::UpgradeReady { .. } => ("upgrade_ready", None, None),
         TxBody::WithdrawReadiness { .. } => ("withdraw_readiness", None, None),
@@ -381,6 +386,13 @@ fn transaction_json(signed: &SignedTransaction) -> Json {
             },
         ),
         ("type", kind.into()),
+        (
+            "name",
+            match &tx.body {
+                TxBody::SetValidatorName { name } => name.as_str().into(),
+                _ => Json::null(),
+            },
+        ),
         ("from", address_json(&tx.sender)),
         ("to", to.map(|a| Json::hex(&a.0)).into()),
         ("amount", amount.map(Json::amount).into()),

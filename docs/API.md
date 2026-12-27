@@ -41,6 +41,7 @@ Every block returned is final. There are no reorganizations, so you never need t
 ```json
 {
   "height": 50683,
+  "timestamp": null,
   "hash": "...",
   "parent_hash": "...",
   "state_root": "...",
@@ -63,13 +64,14 @@ Every block returned is final. There are no reorganizations, so you never need t
 }
 ```
 
-`type` is `transfer`, `bond`, `unbond` or `unjail`. `to` is null except for transfers, and `amount` is null for `unjail`.
+Transactions include transfers, staking operations, upgrades and, from v5, `set_validator_name`. Only transfers have a `to`. Only transfers, bonds and unbonds have an `amount`. A naming transaction carries the new `name`. Other transactions return null in that field.
 
 ### Validator
 
 ```json
 {
   "id": "40f18cd550f1b7e8",
+  "name": null,
   "address": "...",
   "status": "active",
   "seat": 1,
@@ -83,6 +85,8 @@ Every block returned is final. There are no reorganizations, so you never need t
 
 `status` is `active`, `pending` (bonded, waiting for the next epoch), `jailed` or `banned`. `seat` is null unless active. `missed_blocks` counts the current epoch.
 
+The optional `name` is the current validator label. Unnamed validators return null. Two keys can use the same label. Always show the ID or address with it. To display old names at a historical height, index the naming transactions.
+
 ### Errors
 
 A failed request returns `{"error": "<reason>"}` with code 400 (bad request), 404 (not found) or 500.
@@ -92,8 +96,8 @@ A failed request returns `{"error": "<reason>"}` with code 400 (bad request), 40
 - **Amounts are text, in base units.** One QBT is 10^18 base units. Use a big-integer type; a JavaScript number will round them.
 - **Save the blocks you read.** Nodes delete blocks older than about 50,000. `oldest_block` is how far back this node can go. For a full history, start early and keep your own copy, or run your node with `--keep-blocks all` (it keeps what it still has and everything after).
 - **Save the proposer too.** A block stores only a seat number, and seats are renumbered every epoch. The node can name the proposer for the current epoch and the one before; for older blocks `proposer` is null.
-- **Identify validators by `address` or `id`, never by `seat`** or by the `--id` number a node was started with.
-- **Blocks carry no clock time.** Record when you first saw a block. They come about every 5 to 6 seconds.
+- **Identify validators by `address` or `id`, never by `name` or `seat`** or by the `--id` number a node was started with.
+- Both block endpoints return `timestamp` as Unix milliseconds from v5 onward. Earlier blocks return null. Do not interpret a historical height as a date. The timestamp estimates proposal time, which may differ from finalization time.
 - **There is no search by transaction hash or address history.** Build that index from the blocks.
 - **The testnet may be reset.** If `chain_id` changes, start over.
 
@@ -106,3 +110,5 @@ The target is null before v3 and while a winner is pending. Each proposal has an
 Block transactions can have type `propose_upgrade`, `upgrade_ready` or `withdraw_readiness`. Their `upgrade` object contains the release, version and first height for proposals, or the proposal ID for signals and withdrawals. Other transactions return null for this field. See [upgrade rules](UPGRADES.md).
 
 On v4-capable builds, `v4_approval` is null until the first v4 block finalizes. Afterward it contains `proposal` (the approved transaction hash), `release` (the protocol manifest digest) and `first` (the activation height). It survives subsequent rounds. A mismatched manifest sets `upgrade_required` even when the node recognizes the version number.
+
+V5-capable nodes also return `v5_approval` with the same fields as `v4_approval`. It stays null until the first v5 block finalizes.
