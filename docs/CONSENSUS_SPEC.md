@@ -79,7 +79,7 @@ All signed bytes are `domain || chain_id || fields`, with the domain different f
 - **Block id:** the hash of header, transactions and evidence. It must not include any certificate or participation data (fixes D7).
 - **Commit certificate:** more than `2W/3` of precommit signatures for the same `(height, round, block_id)`, stored beside the block, not inside its identity.
 
-The proposer for `(height, round)` is a deterministic function of the validator set, height and round. Today round-robin; with stake, weighted by stake with a fixed-seed schedule agreed on-chain.
+The proposer for `(height, round)` is a deterministic function of the validator set, height and round. Before staking the seats take turns. Versions 2 through 7 draw by stake independently for each round. V8 keeps the original primary and draws the remaining positive-power seats without replacement in proportion to their remaining weights. See [upgrade rules](UPGRADES.md).
 
 ## 5. Per-validator state
 
@@ -136,7 +136,7 @@ Operational note: a validator key running on two machines at once will equivocat
 - If fewer than a quorum of weight is online, the chain stops finalizing. That is the correct behavior of a BFT chain, not a fault to engineer around. The current "halt floor" and automatic resume go away; the chain resumes when enough validators are back.
 - Voting weight is bonded stake. Quorum is two thirds of total voting weight in the validator set that state defines for that height, never a count of validators. The active set is the top 100 validators by stake, and no validator may carry more than 20% of weight.
 - Validator-set changes (bonding, unbonding, jailing, slashing) are recorded in state during a block and take effect at the next epoch boundary, which is every 1,000 blocks. A block finalized in an epoch is always judged against that epoch's set, so in-flight rounds never see the set change.
-- The proposer schedule is weighted round-robin over the epoch's set, computed from state, with nothing random to grind.
+- Each height uses the agreed active set and a public draw independent of block contents. The v8 retry order repeats only after every positive-power seat has had a turn.
 - Slashing amounts and the economics are in `QBT_TOKENOMICS.md`.
 
 ## 11. Evidence and slashing
@@ -176,7 +176,7 @@ Decision: build the version number and activation height first. Status: built (D
 
 - Timeout defaults, and the cost of verifying 3,309-byte signatures, which sets a floor on round time (QC-07).
 - Whether to follow Tendermint's "last commit in next block" exactly or keep a separate certificate store.
-- Weighted round-robin is the working answer for proposer selection. Confirm it gives fair turns when voting weights are very uneven.
+- Measure primary and retry selection separately under uneven weights. Retry probabilities depend on which seats have already had a turn.
 - How validator-set changes take effect at height boundaries, and how the first change interacts with in-flight rounds.
 - Whether to adopt an existing audited Rust implementation of the consensus core instead of maintaining our own. This is worth a real look before we spend weeks on it.
 - Who reviews the finished spec. A model-checked specification plus an outside protocol reviewer is the standard this deserves.

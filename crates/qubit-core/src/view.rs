@@ -109,6 +109,31 @@ impl ValidatorView {
             // cannot divide by zero.
             return ((height.wrapping_add(round as u64)) % self.len().max(1) as u64) as ValidatorId;
         }
+        Self::draw(&self.powers, total, chain_id, height, round)
+    }
+
+    /// V8 samples seats without replacement for the lifetime of a height.
+    /// The first draw is identical to the old rule. Remove only the drawn
+    /// seat's *proposal* weight. Its votes must still count at full power.
+    pub fn proposer_order(&self, chain_id: &[u8; 32], height: u64) -> Vec<ValidatorId> {
+        let mut powers = self.powers.clone();
+        let mut total = self.total_power();
+        let mut order = Vec::with_capacity(self.len());
+        while total > 0 {
+            let seat = Self::draw(&powers, total, chain_id, height, order.len() as u32);
+            total -= std::mem::take(&mut powers[seat as usize]);
+            order.push(seat);
+        }
+        order
+    }
+
+    fn draw(
+        powers: &[Amount],
+        total: Amount,
+        chain_id: &[u8; 32],
+        height: u64,
+        round: u32,
+    ) -> ValidatorId {
         let mut input = Vec::with_capacity(PROPOSER_DOMAIN.len() + 32 + 8 + 4);
         input.extend_from_slice(PROPOSER_DOMAIN);
         input.extend_from_slice(chain_id);
@@ -118,10 +143,10 @@ impl ValidatorView {
         let draw = u128::from_be_bytes(digest[..16].try_into().expect("16 bytes")) % total;
 
         let mut upto: Amount = 0;
-        for id in self.ids() {
-            upto += self.power(id); // cannot pass `total`, which fits
+        for (id, power) in powers.iter().enumerate() {
+            upto += *power; // cannot pass `total`, which fits
             if draw < upto {
-                return id;
+                return id as ValidatorId;
             }
         }
         unreachable!("the draw is below the total, so some validator holds it")
@@ -245,5 +270,45 @@ mod tests {
         let v = view(&vec![1; 256]);
         assert_eq!(v.ids().count(), 256);
         assert_eq!(v.total_power(), 256);
+    }
+
+    #[test]
+    fn v8_regression_at_dev_height_2252() {
+        let v = view(&[100_000; 4]);
+        let chain = crate::dev_chain_id();
+        let legacy: Vec<_> = (0..4)
+            .map(|r| v.weighted_proposer(&chain, 2252, r))
+            .collect();
+        assert_eq!(legacy, [2, 2, 2, 0]);
+        assert_eq!(v.proposer_order(&chain, 2252), [2, 1, 0, 3]);
+        assert_eq!(v.proposer_order(&chain, 2253), [0, 3, 1, 2]);
+    }
+
+    #[test]
+    fn v8_order_keeps_the_primary_and_draws_each_live_weight_once() {
+        let chain = [45; 32];
+        for powers in [
+            vec![0, 0],
+            vec![0, 7, 0],
+            vec![250, 250, 250, 250, 100],
+            vec![1, 0, 9, 0, 5],
+            vec![u128::MAX - 1, 1],
+            vec![1; 256],
+        ] {
+            let v = view(&powers);
+            let expected: Vec<_> = v.ids().filter(|&i| v.power(i) > 0).collect();
+            let quorum = v.quorum_power();
+            for h in 1..=12 {
+                let mut order = v.proposer_order(&chain, h);
+                assert_eq!(order, v.proposer_order(&chain, h));
+                if !expected.is_empty() {
+                    assert_eq!(order[0], v.weighted_proposer(&chain, h, 0));
+                }
+                order.sort_unstable();
+                assert_eq!(order, expected);
+            }
+            assert_eq!(v.powers, powers);
+            assert_eq!(v.quorum_power(), quorum);
+        }
     }
 }

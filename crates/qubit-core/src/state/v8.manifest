@@ -1,0 +1,9 @@
+qubit/protocol/8
+parent=7
+snapshot=17
+state-root=13
+approval-flag=32
+primary=qubit/proposer/v1-round-zero
+retry=weighted-without-replacement-by-seat-using-draw-index-as-round
+cycle=round-mod-positive-seat-count
+voting-power=unchanged

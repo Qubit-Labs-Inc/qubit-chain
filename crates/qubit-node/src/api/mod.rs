@@ -268,7 +268,7 @@ impl Api {
             ])
         };
         let accepting = (qubit_core::state::upgrades::GOVERNANCE_VERSION
-            ..=qubit_core::state::upgrades::V7)
+            ..=qubit_core::state::upgrades::V8)
             .contains(&version)
             && u.scheduled.is_none();
         object([
@@ -276,6 +276,7 @@ impl Api {
             ("next_version", u64::from(version).into()),
             ("v3_activation", state.live_activation().into()),
             ("v4_approval", u.v4.as_ref().map(approval).into()),
+            ("v8_approval", u.v8.as_ref().map(approval).into()),
             ("v7_approval", u.v7.as_ref().map(approval).into()),
             ("v6_approval", u.v6.as_ref().map(approval).into()),
             ("v5_approval", u.v5.as_ref().map(approval).into()),

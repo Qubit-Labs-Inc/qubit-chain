@@ -56,7 +56,9 @@ fn restart(sm: &StateMachine, h: u64) -> StateMachine {
     let snap = ChainSnapshot::new(h, [1; 32], sm.export_snapshot(), vec![], vec![]);
     assert_eq!(
         snap.schema_version,
-        if sm.upgrades.v7.is_some() {
+        if sm.upgrades.v8.is_some() {
+            17
+        } else if sm.upgrades.v7.is_some() {
             16
         } else if sm.upgrades.v6.is_some() {
             15

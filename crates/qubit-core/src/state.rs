@@ -937,8 +937,8 @@ impl StateMachine {
         let key = &signed.tx.sender;
         match &signed.tx.body {
             TxBody::Pool(action) => {
-                if ctx.protocol_version != upgrades::V7
-                    || self.protocol_version_at(ctx.height) != upgrades::V7
+                if !(upgrades::V7..=upgrades::V8).contains(&ctx.protocol_version)
+                    || self.protocol_version_at(ctx.height) != ctx.protocol_version
                     || self.upgrades.v7.is_none()
                 {
                     return Err(CoreError::PoolNotActive);
@@ -982,7 +982,7 @@ impl StateMachine {
             TxBody::AssetTransfer {
                 asset_id, value, ..
             } => {
-                if !(upgrades::V6..=upgrades::V7).contains(&ctx.protocol_version)
+                if !(upgrades::V6..=upgrades::V8).contains(&ctx.protocol_version)
                     || self.protocol_version_at(ctx.height) != ctx.protocol_version
                     || self.upgrades.v6.is_none()
                     || *asset_id != assets::SECONDARY_ID
@@ -1153,7 +1153,7 @@ impl StateMachine {
         self.release_vested(height)?;
         if self.is_epoch_boundary(height) {
             self.run_epoch_boundary(height)?;
-            if (GOVERNANCE_VERSION..=upgrades::V7).contains(&protocol_version) {
+            if (GOVERNANCE_VERSION..=upgrades::V8).contains(&protocol_version) {
                 self.settle_upgrades(height)?;
             }
         }
@@ -1206,8 +1206,10 @@ impl StateMachine {
     pub fn state_root(&self) -> [u8; 32] {
         let mut buf = Vec::new();
         if self.protocol.has_governance() {
-            buf.extend_from_slice(if self.upgrades.v7.is_some() {
-                &b"qubit-state-root/v12"[..]
+            buf.extend_from_slice(if self.upgrades.v8.is_some() {
+                &b"qubit-state-root/v13"[..]
+            } else if self.upgrades.v7.is_some() {
+                b"qubit-state-root/v12"
             } else if self.upgrades.v6.is_some() {
                 b"qubit-state-root/v11"
             } else if self.upgrades.v5.is_some() {
@@ -1432,6 +1434,9 @@ impl StateMachine {
         snapshot: StateSnapshot,
     ) -> Result<Self, CoreError> {
         snapshot.staking.validate()?;
+        if snapshot.upgrades.v8.is_some() && snapshot.upgrades.v7.is_none() {
+            return Err(CoreError::InvalidEncoding);
+        }
         if (snapshot.upgrades.v7.is_none() && snapshot.pool != Default::default())
             || (snapshot.upgrades.v7.is_some() && snapshot.upgrades.v6.is_none())
         {
