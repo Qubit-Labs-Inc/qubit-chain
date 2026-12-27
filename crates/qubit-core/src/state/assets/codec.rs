@@ -1,4 +1,4 @@
-//! Standalone ledger encoding. No live snapshot schema includes this yet.
+//! V6 ledger bytes are preserved. V7 also counts funds held by the pool.
 
 use super::Ledger;
 use crate::{Address, Amount, CoreError, Decode, Encode, ADDRESS_LEN};
@@ -18,6 +18,14 @@ impl<const CAP: Amount> Encode for Ledger<CAP> {
 
 impl<const CAP: Amount> Decode for Ledger<CAP> {
     fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
+        Self::decode_with_reserve(buf, 0)
+    }
+}
+impl<const CAP: Amount> Ledger<CAP> {
+    pub(in crate::state) fn decode_with_reserve(
+        buf: &[u8],
+        reserve: Amount,
+    ) -> Result<(Self, usize), CoreError> {
         let (minted, mut off) = Amount::decode(buf)?;
         let (burned, n) = Amount::decode(&buf[off..])?;
         off += n;
@@ -43,8 +51,8 @@ impl<const CAP: Amount> Decode for Ledger<CAP> {
             off += n;
             balances.insert(address, value);
         }
-        let ledger =
-            Self::restore(balances, minted, burned).map_err(|_| CoreError::InvalidEncoding)?;
+        let ledger = Self::restore_with_reserve(balances, minted, burned, reserve)
+            .map_err(|_| CoreError::InvalidEncoding)?;
         Ok((ledger, off))
     }
 }

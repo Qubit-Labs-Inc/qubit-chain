@@ -110,6 +110,19 @@ impl Api {
         let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
         match parts.as_slice() {
             ["v1", "status"] => self.status(),
+            ["v1", "pool"] => {
+                let engine = self.consensus.lock().unwrap();
+                let pool = engine
+                    .state()
+                    .liquidity_pool()
+                    .ok_or(Failure::NotFound("pool not active"))?;
+                let r = pool.reserves();
+                Ok(object([
+                    ("native", Json::amount(r.native)),
+                    ("secondary", Json::amount(r.secondary)),
+                    ("total_shares", Json::amount(pool.total_shares())),
+                ]))
+            }
             ["v1", "upgrades"] => Ok(self.upgrades()),
             ["v1", "blocks"] => self.blocks(query),
             ["v1", "blocks", height] => self.block(height),
@@ -255,7 +268,7 @@ impl Api {
             ])
         };
         let accepting = (qubit_core::state::upgrades::GOVERNANCE_VERSION
-            ..=qubit_core::state::upgrades::V6)
+            ..=qubit_core::state::upgrades::V7)
             .contains(&version)
             && u.scheduled.is_none();
         object([
@@ -263,6 +276,7 @@ impl Api {
             ("next_version", u64::from(version).into()),
             ("v3_activation", state.live_activation().into()),
             ("v4_approval", u.v4.as_ref().map(approval).into()),
+            ("v7_approval", u.v7.as_ref().map(approval).into()),
             ("v6_approval", u.v6.as_ref().map(approval).into()),
             ("v5_approval", u.v5.as_ref().map(approval).into()),
             ("upgrade_required", (!state.supports_height(next)).into()),
@@ -333,6 +347,15 @@ impl Api {
         // Keep account responses identical across a rolling upgrade.
         if let Some(value) = engine.state().asset_balance(1, address) {
             let [owner, native, nonce] = fields;
+            if let Some(pool) = engine.state().liquidity_pool() {
+                return Ok(object([
+                    owner,
+                    native,
+                    nonce,
+                    ("asset_balances", object([("1", Json::amount(value))])),
+                    ("pool_shares", Json::amount(pool.shares_of(address))),
+                ]));
+            }
             Ok(object([
                 owner,
                 native,
@@ -370,7 +393,17 @@ fn id_json(key: &ValidatorKey) -> Json {
 
 fn transaction_json(signed: &SignedTransaction) -> Json {
     let tx = &signed.tx;
+    use qubit_core::pool::{Action, Input};
     let (kind, to, amount) = match &tx.body {
+        TxBody::Pool(action) => (
+            match action {
+                Action::Deposit { .. } => "add_liquidity",
+                Action::Withdraw { .. } => "remove_liquidity",
+                Action::Swap { .. } => "swap",
+            },
+            None,
+            None,
+        ),
         TxBody::AssetTransfer {
             recipient, value, ..
         } => ("asset_transfer", Some(recipient), Some(*value)),
@@ -404,6 +437,40 @@ fn transaction_json(signed: &SignedTransaction) -> Json {
             },
         ),
         ("type", kind.into()),
+        (
+            "pool",
+            match &tx.body {
+                TxBody::Pool(Action::Deposit { limits, min_shares }) => object([
+                    ("max_native", Json::amount(limits.native)),
+                    ("max_secondary", Json::amount(limits.secondary)),
+                    ("min_shares", Json::amount(*min_shares)),
+                ]),
+                TxBody::Pool(Action::Withdraw { shares, minimum }) => object([
+                    ("shares", Json::amount(*shares)),
+                    ("min_native", Json::amount(minimum.native)),
+                    ("min_secondary", Json::amount(minimum.secondary)),
+                ]),
+                TxBody::Pool(Action::Swap {
+                    input,
+                    amount,
+                    min_out,
+                    deadline,
+                }) => object([
+                    (
+                        "input",
+                        match input {
+                            Input::Native => "native",
+                            Input::Secondary => "secondary",
+                        }
+                        .into(),
+                    ),
+                    ("amount", Json::amount(*amount)),
+                    ("min_out", Json::amount(*min_out)),
+                    ("deadline", (*deadline).into()),
+                ]),
+                _ => Json::null(),
+            },
+        ),
         (
             "asset_id",
             match &tx.body {

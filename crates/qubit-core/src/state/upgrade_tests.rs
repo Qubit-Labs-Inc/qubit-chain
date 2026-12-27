@@ -56,7 +56,9 @@ fn restart(sm: &StateMachine, h: u64) -> StateMachine {
     let snap = ChainSnapshot::new(h, [1; 32], sm.export_snapshot(), vec![], vec![]);
     assert_eq!(
         snap.schema_version,
-        if sm.upgrades.v6.is_some() {
+        if sm.upgrades.v7.is_some() {
+            16
+        } else if sm.upgrades.v6.is_some() {
             15
         } else if sm.upgrades.v5.is_some() {
             14
@@ -535,3 +537,6 @@ fn v6_signed_transfers_charge_native_fees_and_reject_replay_atomically() {
     }
     assert_eq!(restart(&sm, 82).state_root(), replay.state_root());
 }
+
+#[path = "pool_tests.rs"]
+mod pool_tests;

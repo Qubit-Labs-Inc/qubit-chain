@@ -24,6 +24,7 @@ pub struct StateSnapshot {
     /// swap in a different schedule than the one the chain has been following.
     pub protocol: ProtocolSchedule,
     pub upgrades: Upgrades,
+    pub(super) pool: crate::pool::Pool,
     pub(super) assets: super::assets::Secondary,
     pub metadata: super::metadata::Metadata,
     pub accounts: Vec<(Address, Account)>,
@@ -83,6 +84,9 @@ impl Encode for StateSnapshot {
             if self.upgrades.v5.is_some() {
                 self.metadata.encode(out);
                 if self.upgrades.v6.is_some() {
+                    if self.upgrades.v7.is_some() {
+                        self.pool.encode(out);
+                    }
                     self.assets.encode(out);
                 }
             }
@@ -200,8 +204,18 @@ impl Decode for StateSnapshot {
         } else {
             Default::default()
         };
+        let pool = if upgrades.v7.is_some() {
+            let (pool, n) = crate::pool::Pool::decode(&buf[off..])?;
+            off += n;
+            pool
+        } else {
+            Default::default()
+        };
         let assets = if upgrades.v6.is_some() {
-            let (assets, n) = super::assets::Secondary::decode(&buf[off..])?;
+            let (assets, n) = super::assets::Secondary::decode_with_reserve(
+                &buf[off..],
+                pool.reserves().secondary,
+            )?;
             off += n;
             assets
         } else {
@@ -209,6 +223,7 @@ impl Decode for StateSnapshot {
         };
         Ok((
             StateSnapshot {
+                pool,
                 assets,
                 metadata,
                 upgrades,
@@ -237,6 +252,7 @@ mod tests {
     fn snapshot_round_trips_through_codec() {
         let snap = StateSnapshot {
             upgrades: Upgrades::default(),
+            pool: Default::default(),
             assets: Default::default(),
             metadata: Default::default(),
             chain_id: [5u8; 32],

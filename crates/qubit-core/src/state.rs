@@ -102,6 +102,7 @@ pub struct StateMachine {
     /// Which rule set applies at which height.
     protocol: ProtocolSchedule,
     upgrades: Upgrades,
+    pool: crate::pool::Pool,
     assets: assets::Secondary,
     metadata: metadata::Metadata,
     accounts: BTreeMap<Address, Account>,
@@ -141,6 +142,7 @@ impl StateMachine {
             chain_id: derive_chain_id(network, &validator_set),
             protocol: ProtocolSchedule::default(),
             upgrades: Upgrades::default(),
+            pool: Default::default(),
             assets: Default::default(),
             metadata: Default::default(),
             validator_set,
@@ -275,7 +277,11 @@ impl StateMachine {
         }
     }
 
-    /// Every coin in existence: account balances, the genesis validators'
+    pub fn liquidity_pool(&self) -> Option<&crate::pool::Pool> {
+        self.upgrades.v7.as_ref().map(|_| &self.pool)
+    }
+
+    /// Every coin in existence (including pool reserves): account balances, the genesis validators'
     /// bonds, and everything locked in the registry. `None` if the sum does
     /// not fit, which a valid state never produces.
     ///
@@ -300,7 +306,8 @@ impl StateMachine {
             .try_fold(0 as Amount, |acc, g| acc.checked_add(g.locked()))?;
         bonds
             .checked_add(self.registry.total_locked()?)?
-            .checked_add(locked_grants)
+            .checked_add(locked_grants)?
+            .checked_add(self.pool.reserves().native)
     }
 
     /// The smallest stake a new validator may register with right now.
@@ -870,6 +877,14 @@ impl StateMachine {
         signed: &SignedTransaction,
         ctx: TxContext,
     ) -> Result<(), CoreError> {
+        self.validate_and_plan(signed, ctx).map(|_| ())
+    }
+
+    fn validate_and_plan(
+        &self,
+        signed: &SignedTransaction,
+        ctx: TxContext,
+    ) -> Result<Option<crate::pool::Settlement>, CoreError> {
         if !signed.verify(&self.chain_id) {
             return Err(CoreError::InvalidSignature);
         }
@@ -885,10 +900,8 @@ impl StateMachine {
         }
 
         let sender = Address::from_public_key(&signed.tx.sender);
-        let fee = self
-            .fee_charge(signed, ctx)?
-            .total()
-            .ok_or(CoreError::Overflow)?;
+        let charge = self.fee_charge(signed, ctx)?;
+        let fee = charge.total().ok_or(CoreError::Overflow)?;
         let need = signed
             .tx
             .debit()
@@ -923,6 +936,32 @@ impl StateMachine {
 
         let key = &signed.tx.sender;
         match &signed.tx.body {
+            TxBody::Pool(action) => {
+                if ctx.protocol_version != upgrades::V7
+                    || self.protocol_version_at(ctx.height) != upgrades::V7
+                    || self.upgrades.v7.is_none()
+                {
+                    return Err(CoreError::PoolNotActive);
+                }
+                // Reserve the native fee first. A withdrawal cannot fund its own fee.
+                let wallet = crate::pool::Pair {
+                    native: sender_acct.balance - fee,
+                    secondary: self.assets.balance(sender),
+                };
+                let plan = self
+                    .pool
+                    .plan(sender, wallet, *action, ctx.height)
+                    .map_err(CoreError::Pool)?;
+                if let Some(proposer) = ctx.proposer {
+                    let balance = if proposer == sender {
+                        plan.wallet.native
+                    } else {
+                        self.accounts.get(&proposer).map_or(0, |a| a.balance)
+                    };
+                    balance.checked_add(charge.tip).ok_or(CoreError::Overflow)?;
+                }
+                return Ok(Some(plan));
+            }
             TxBody::Transfer { recipient, value } => {
                 if *recipient != sender {
                     let held = self.accounts.get(recipient).map_or(0, |a| a.balance);
@@ -943,7 +982,7 @@ impl StateMachine {
             TxBody::AssetTransfer {
                 asset_id, value, ..
             } => {
-                if ctx.protocol_version != upgrades::V6
+                if !(upgrades::V6..=upgrades::V7).contains(&ctx.protocol_version)
                     || self.protocol_version_at(ctx.height) != ctx.protocol_version
                     || self.upgrades.v6.is_none()
                     || *asset_id != assets::SECONDARY_ID
@@ -968,7 +1007,7 @@ impl StateMachine {
             | TxBody::UpgradeReady { .. }
             | TxBody::WithdrawReadiness { .. } => self.check_upgrade(signed, ctx)?,
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Refuse a withdrawal that reaches into stake still under a lock.
@@ -1004,7 +1043,7 @@ impl StateMachine {
         signed: &SignedTransaction,
         ctx: TxContext,
     ) -> Result<(), CoreError> {
-        self.validate_transaction(signed, ctx)?;
+        let plan = self.validate_and_plan(signed, ctx)?;
 
         let sender = Address::from_public_key(&signed.tx.sender);
         let charge = self.fee_charge(signed, ctx)?;
@@ -1019,7 +1058,7 @@ impl StateMachine {
         // refuses before changing anything, so a failure here leaves the
         // accounts untouched too.
         match &signed.tx.body {
-            TxBody::Transfer { .. } => {}
+            TxBody::Transfer { .. } | TxBody::Pool(_) => {}
             TxBody::AssetTransfer {
                 recipient, value, ..
             } => self
@@ -1052,7 +1091,13 @@ impl StateMachine {
             .nonce
             .checked_add(1)
             .ok_or(CoreError::Overflow)?;
-        sender_acct.balance = new_balance;
+        sender_acct.balance = if let Some(change) = plan {
+            let wallet = self.pool.commit(change);
+            self.assets.set_balance(sender, wallet.secondary);
+            wallet.native
+        } else {
+            new_balance
+        };
         sender_acct.nonce = new_nonce;
 
         // The base fee is not credited to anyone: those coins are gone. The tip
@@ -1108,7 +1153,7 @@ impl StateMachine {
         self.release_vested(height)?;
         if self.is_epoch_boundary(height) {
             self.run_epoch_boundary(height)?;
-            if (GOVERNANCE_VERSION..=upgrades::V6).contains(&protocol_version) {
+            if (GOVERNANCE_VERSION..=upgrades::V7).contains(&protocol_version) {
                 self.settle_upgrades(height)?;
             }
         }
@@ -1161,8 +1206,10 @@ impl StateMachine {
     pub fn state_root(&self) -> [u8; 32] {
         let mut buf = Vec::new();
         if self.protocol.has_governance() {
-            buf.extend_from_slice(if self.upgrades.v6.is_some() {
-                &b"qubit-state-root/v11"[..]
+            buf.extend_from_slice(if self.upgrades.v7.is_some() {
+                &b"qubit-state-root/v12"[..]
+            } else if self.upgrades.v6.is_some() {
+                b"qubit-state-root/v11"
             } else if self.upgrades.v5.is_some() {
                 b"qubit-state-root/v10"
             } else if self.upgrades.v4.is_some() {
@@ -1174,6 +1221,9 @@ impl StateMachine {
             if self.upgrades.v5.is_some() {
                 self.metadata.encode(&mut buf);
                 if self.upgrades.v6.is_some() {
+                    if self.upgrades.v7.is_some() {
+                        self.pool.encode(&mut buf);
+                    }
                     self.assets.encode(&mut buf);
                 }
             }
@@ -1359,6 +1409,7 @@ impl StateMachine {
             chain_id: self.chain_id,
             protocol: self.protocol.clone(),
             upgrades: self.upgrades.clone(),
+            pool: self.pool.clone(),
             assets: self.assets.clone(),
             metadata: self.metadata.clone(),
             accounts,
@@ -1381,6 +1432,11 @@ impl StateMachine {
         snapshot: StateSnapshot,
     ) -> Result<Self, CoreError> {
         snapshot.staking.validate()?;
+        if (snapshot.upgrades.v7.is_none() && snapshot.pool != Default::default())
+            || (snapshot.upgrades.v7.is_some() && snapshot.upgrades.v6.is_none())
+        {
+            return Err(CoreError::InvalidEncoding);
+        }
         if (snapshot.upgrades.v6.is_none() && snapshot.assets != Default::default())
             || (snapshot.upgrades.v6.is_some() && snapshot.upgrades.v5.is_none())
         {
@@ -1432,6 +1488,7 @@ impl StateMachine {
             chain_id: snapshot.chain_id,
             protocol: snapshot.protocol,
             upgrades: snapshot.upgrades,
+            pool: snapshot.pool,
             assets: snapshot.assets,
             metadata: snapshot.metadata,
             validator_set,

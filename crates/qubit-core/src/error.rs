@@ -3,6 +3,8 @@ pub enum CoreError {
     InvalidTimestamp,
     InvalidValidatorName,
     InvalidAssetTransfer,
+    PoolNotActive,
+    Pool(crate::pool::PoolError),
     InvalidEncoding,
     InvalidUpgrade(&'static str),
     /// The node's pending-transaction pool turned the transaction away (full,
