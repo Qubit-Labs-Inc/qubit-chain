@@ -15,12 +15,15 @@ use crate::transaction::SignedTransaction;
 
 /// On-disk format version. Bump on any breaking change to [`ChainSnapshot`]'s
 /// encoding and add a migration path in [`ChainSnapshot::decode`].
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
+const V3_SCHEMA: u32 = 12;
 const LEGACY_SCHEMA: u32 = 11;
 
 fn schema(state: &StateSnapshot) -> u32 {
-    if state.protocol.has_governance() {
+    if state.upgrades.v4.is_some() {
         SCHEMA_VERSION
+    } else if state.protocol.has_governance() {
+        V3_SCHEMA
     } else {
         LEGACY_SCHEMA
     }
@@ -71,7 +74,7 @@ impl ChainSnapshot {
     /// silently misinterpreting bytes.
     pub fn decode(buf: &[u8]) -> Result<Self, CoreError> {
         let (schema_version, mut off) = u32::decode(buf)?;
-        if !matches!(schema_version, LEGACY_SCHEMA | SCHEMA_VERSION) {
+        if !matches!(schema_version, LEGACY_SCHEMA | V3_SCHEMA | SCHEMA_VERSION) {
             return Err(CoreError::UnsupportedSchema {
                 found: schema_version,
                 supported: SCHEMA_VERSION,

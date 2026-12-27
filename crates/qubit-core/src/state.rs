@@ -1067,7 +1067,7 @@ impl StateMachine {
         self.release_vested(height)?;
         if self.is_epoch_boundary(height) {
             self.run_epoch_boundary(height)?;
-            if protocol_version == GOVERNANCE_VERSION {
+            if (GOVERNANCE_VERSION..=upgrades::V4).contains(&protocol_version) {
                 self.settle_upgrades(height)?;
             }
         }
@@ -1117,7 +1117,11 @@ impl StateMachine {
     pub fn state_root(&self) -> [u8; 32] {
         let mut buf = Vec::new();
         if self.protocol.has_governance() {
-            buf.extend_from_slice(b"qubit-state-root/v8");
+            buf.extend_from_slice(if self.upgrades.v4.is_some() {
+                b"qubit-state-root/v9"
+            } else {
+                b"qubit-state-root/v8"
+            });
             self.upgrades.encode(&mut buf);
         } else {
             buf.extend_from_slice(b"qubit-state-root/v7");

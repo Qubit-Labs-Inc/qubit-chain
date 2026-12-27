@@ -73,7 +73,7 @@ The denominator includes offline validators. Voting power follows the consensus 
 
 ### Operator interface for isolated rehearsals
 
-Read `GET /v1/upgrades` on the local node. Confirm the chain ID separately with `GET /v1/status`. Check the exact release manifest, proposal ID and height against the announced release before signaling. The release digest is committed as data. A future v4 implementation must check that it implements the approved release and supply the migration. **This build cannot execute v4.** Scheduling it on a network running only this build would halt that network.
+Read `GET /v1/upgrades` on the local node. Confirm the chain ID separately with `GET /v1/status`. Check the exact release manifest, proposal ID and height against the announced release before signaling. A v3-only node or a v4 build with a different manifest will stop before the first v4 block.
 
 The following forms use the existing validator key on its own machine. The variables refer to the local RPC address, the existing key file, the manifest digest, the API's proposal target and the finalized proposal transaction hash.
 
@@ -89,3 +89,23 @@ qubit-node wallet withdraw-readiness --rpc "$RPC" --key-file "$KEY" --proposal "
 ```
 
 The epoch rules above are a draft for testnet review. They do not enforce a calendar notice period. Public release coordination still follows the notice policy above.
+
+## First v4 migration
+
+The v4 proposal must name the SHA3-256 digest of the exact bytes of [v4.manifest](../crates/qubit-core/src/state/v4.manifest), including its final LF. This identifies the protocol rules across platforms. Operators must still verify the software they install. The network never downloads or installs an executable.
+
+The last v3 block includes ordinary epoch settlement and commits the schedule. It still uses snapshot schema 12 and root format 8. At the first v4 block the node checks the scheduled proposal, height, version and digest. On a working copy it replaces the completed round with a permanent approval record containing the proposal ID, release digest and first height. The migration leaves all other state intact. Normal block processing then continues. The resulting state uses schema 13 and root format 9.
+
+A node restarting from the last v3 block repeats the migration when it verifies the first v4 block. Later restarts check the saved approval against the schedule and embedded manifest. Future rounds can propose v5. **This build cannot execute v5.**
+
+### Repeat the mixed-binary rehearsal
+
+On Linux with Rust, Python 3, Git and tar, run this from a checkout containing the merge of #21 and the v4 changes committed at HEAD.
+
+```sh
+python3 scripts/rehearse-v4.py
+```
+
+The script builds #21 and HEAD in temporary directories. Both disposable builds use v2 at genesis and v3 at block 251 with 250-block epochs. It uses development keys and loopback ports 33000–33003, 34000–34003, 35000–35003 and 36000–36003. Keep those ports free. The temporary binaries and state are removed on exit.
+
+Four old processes start. Three restart one at a time on the new build and signal readiness. The fourth stays on v3 through block 750. The other three must finalize v4 blocks without it. The script checks the old validator's last block, balances after epoch settlement, a late upgrade using the same database, a second restart, and matching block hashes and state roots across the boundary. Normal consensus timeouts may delay individual blocks when the old proposer misses a turn.

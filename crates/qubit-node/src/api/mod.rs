@@ -239,11 +239,25 @@ impl Api {
                 ),
             ])
         }));
-        let accepting =
-            version == qubit_core::state::upgrades::GOVERNANCE_VERSION && u.scheduled.is_none();
+        let accepting = (qubit_core::state::upgrades::GOVERNANCE_VERSION
+            ..=qubit_core::state::upgrades::V4)
+            .contains(&version)
+            && u.scheduled.is_none();
         object([
             ("height", height.into()),
             ("next_version", u64::from(version).into()),
+            (
+                "v4_approval",
+                u.v4.as_ref()
+                    .map(|a| {
+                        object([
+                            ("proposal", Json::hex(&a.proposal)),
+                            ("release", Json::hex(&a.release)),
+                            ("first", a.first.into()),
+                        ])
+                    })
+                    .into(),
+            ),
             ("upgrade_required", (!state.supports_height(next)).into()),
             (
                 "proposal_target",

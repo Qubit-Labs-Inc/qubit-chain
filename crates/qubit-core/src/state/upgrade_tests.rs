@@ -54,7 +54,10 @@ fn ready(sm: &mut StateMachine, ids: &[u8]) -> [u8; 32] {
 
 fn restart(sm: &StateMachine, h: u64) -> StateMachine {
     let snap = ChainSnapshot::new(h, [1; 32], sm.export_snapshot(), vec![], vec![]);
-    assert_eq!(snap.schema_version, 12);
+    assert_eq!(
+        snap.schema_version,
+        if sm.upgrades.v4.is_some() { 13 } else { 12 }
+    );
     let mut bytes = vec![];
     snap.encode(&mut bytes);
     let restored = ChainSnapshot::decode(&bytes).unwrap();
@@ -192,4 +195,81 @@ fn reject_malformed_or_oversized_governance_snapshots() {
     u.encode(&mut bytes);
     assert!(Upgrades::decode(&bytes).is_err());
     assert!(Upgrades::decode(&[0, 0, 0, 0, 1]).is_err());
+}
+
+fn approved() -> (StateMachine, [u8; 32]) {
+    let mut sm = network();
+    let proposal = submit(
+        &mut sm,
+        0,
+        22,
+        TxBody::ProposeUpgrade {
+            version: 4,
+            release: upgrades::v4_release(),
+            first: 41,
+        },
+    )
+    .unwrap();
+    for id in 0..3 {
+        submit(&mut sm, id, 23, TxBody::UpgradeReady { proposal }).unwrap();
+    }
+    sm.settle_staking(30, 3).unwrap();
+    sm.settle_staking(40, 3).unwrap();
+    (restart(&sm, 40), proposal)
+}
+
+#[test]
+fn matching_v4_migrates_only_governance_and_replays_identically() {
+    let (mut sm, proposal) = approved();
+    let mut replay = sm.clone();
+    let mut expected = sm.export_snapshot();
+    assert!(sm.supports_height(41));
+    assert!(submit(&mut sm, 1, 41, TxBody::WithdrawReadiness { proposal }).is_err());
+    assert_eq!(sm.export_snapshot(), expected);
+    sm.migrate_for_block(41).unwrap();
+    expected.upgrades = Upgrades {
+        v4: Some(upgrades::Approval {
+            proposal,
+            release: upgrades::v4_release(),
+            first: 41,
+        }),
+        ..Upgrades::default()
+    };
+    assert_eq!(sm.export_snapshot(), expected);
+    replay.migrate_for_block(41).unwrap();
+    let mut sm = restart(&sm, 41);
+    assert_eq!(sm.state_root(), replay.state_root());
+    sm.migrate_for_block(42).unwrap();
+    assert_eq!(sm.export_snapshot(), expected);
+    assert!(sm.migrate_for_block(41).is_err());
+    assert_eq!(sm.export_snapshot(), expected);
+    sm.upgrades.v4.as_mut().unwrap().release = [0; 32];
+    assert!(!sm.supports_height(42));
+    assert!(sm.validate_upgrade_history(41).is_err());
+}
+
+#[test]
+fn v4_keeps_receipt_through_cancellation_and_stops_before_v5() {
+    let (mut sm, _) = approved();
+    sm.migrate_for_block(41).unwrap();
+    let receipt = sm.upgrades.v4.clone();
+    let next = |first| TxBody::ProposeUpgrade {
+        version: 5,
+        release: [8; 32],
+        first,
+    };
+    submit(&mut sm, 0, 42, next(61)).unwrap();
+    sm.settle_staking(50, 4).unwrap();
+    assert_eq!(sm.upgrades.v4, receipt);
+    let proposal = submit(&mut sm, 0, 51, next(71)).unwrap();
+    for id in 0..3 {
+        submit(&mut sm, id, 52, TxBody::UpgradeReady { proposal }).unwrap();
+    }
+    sm.settle_staking(60, 4).unwrap();
+    let mut sm = restart(&sm, 60);
+    sm.settle_staking(70, 4).unwrap();
+    let sm = restart(&sm, 70);
+    assert_eq!(sm.upgrades.v4, receipt);
+    assert_eq!(sm.protocol_version_at(71), 5);
+    assert!(!sm.supports_height(71));
 }

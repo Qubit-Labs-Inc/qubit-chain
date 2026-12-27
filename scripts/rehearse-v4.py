@@ -1,0 +1,154 @@
+"""Build two disposable Linux binaries and run the v3 to v4 transition on loopback."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess as sp
+import tempfile
+import time
+from urllib.request import urlopen
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = "ab78be10a339a6bf4a26cf452cc599e6af606fe2"
+IDS = range(4)
+
+
+def replace(path, old, new):
+    source = path.read_text()
+    if source.count(old) != 1:
+        raise RuntimeError(f"Review the dev fixture for {path}")
+    path.write_text(source.replace(old, new))
+
+
+def build(directory, revision):
+    directory.mkdir()
+    archive = sp.check_output(["git", "archive", revision], cwd=ROOT)
+    sp.run(["tar", "-x", "-C", directory], input=archive, check=True)
+    # Both releases need identical launch parameters. Patch disposable copies
+    # so neither binary nor any activation override enters the release build.
+    crates = directory / "crates"
+    marker = "fn live_activation(&self) -> Option<u64> {"
+    replace(crates / "qubit-core/src/state/migration.rs", marker,
+            marker + "\n        if self.staking.epoch_blocks == 250 {return Some(251);}")
+    replace(crates / "qubit-node/src/bootstrap.rs",
+            "if let Some(height) = network.staking_from {\n"
+            "        let schedule = ProtocolSchedule::new(vec![(0, 1), (height, 2)])",
+            "if network.staking_from.is_some() {\n"
+            "        let schedule = ProtocolSchedule::new(vec![(0, 2)])")
+    target = directory / "target"
+    sp.run(["cargo", "build", "--locked", "--release", "-p", "qubit-node",
+            "--target-dir", target], cwd=directory, check=True)
+    return target / "release/qubit-node"
+
+
+def api(i=0, path="upgrades"):
+    with urlopen(f"http://127.0.0.1:{36000+i}/v1/{path}", timeout=3) as response:
+        return json.load(response)
+
+
+def rehearse(work, old, new, digest):
+    nodes = {}
+
+    def start(i, binary):
+        peers = ",".join(f"127.0.0.1:{33000+j}" for j in IDS if j != i)
+        with (work / f"node{i}.log").open("ab") as log:
+            nodes[i] = sp.Popen([
+                binary, "--id", str(i), "--dev-keys", "--data-dir", f"data{i}",
+                "--listen", f"127.0.0.1:{33000+i}", "--peers", peers,
+                "--staking-from", "1", "--epoch-blocks", "250", "--min-block-seconds", "0",
+            ], cwd=work, stdout=log, stderr=log)
+
+    def wallet(*args):
+        return sp.check_output([new, "wallet", *args, "--rpc", "127.0.0.1:34000"],
+                               cwd=work, text=True, timeout=15).strip()
+
+    def until(condition):
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            assert all(n.poll() is None for n in nodes.values()), "validator exited"
+            try:
+                status = api()
+                if condition(status):
+                    return status
+            except OSError:
+                pass  # The local API may be starting.
+            time.sleep(0.08)
+        raise TimeoutError(api())
+
+    def roll(i):
+        height = api(i)["height"]
+        nodes[i].terminate()
+        nodes[i].wait(timeout=10)
+        start(i, new)
+        until(lambda s: api(i)["height"] >= max(height + 3, s["height"] - 2))
+        print("Restarted", i, "from", height, "to", api(i)["height"], flush=True)
+
+    try:
+        for i in IDS:
+            start(i, old)
+        until(lambda s: s["height"] > 3)
+        chain = api(0, "status")["chain_id"]
+        addresses = [wallet("address", "--dev-validator", str(i)) for i in IDS]
+        for i, addr in enumerate(addresses):
+            wallet("send", "--seed", str(i), "--to", addr, "--value", "10000")
+        idle = "accounts/" + wallet("address", "--seed", "3")
+        status = until(lambda s: s["height"] >= 251)
+        assert status["next_version"] == 3 and status["proposal_target"] == 751
+        before = api(0, idle)
+        assert int(before["balance"]) > 0
+        for i in range(3):
+            roll(i)
+        proposal = wallet("propose-upgrade", "--dev-validator", "0", "--version", "4",
+                          "--first", "751", "--release", digest).split("=")[-1]
+        until(lambda s: s["proposals"] and s["proposals"][0]["id"] == proposal)
+        for i in range(3):
+            wallet("ready", "--dev-validator", str(i), "--proposal", proposal)
+        status = until(lambda s: s["height"] >= 500)
+        assert status["scheduled"] == proposal
+        assert int(status["proposals"][0]["ready_power"]) == 300000
+        status = until(lambda s: s["height"] >= 758)
+        assert api(3)["height"] == 750 and api(3)["upgrade_required"]
+        assert api(3, "blocks/750")["hash"] == api(0, "blocks/750")["hash"]
+        # The last v3 block includes the epoch payout. Compare after it.
+        for addr in addresses:
+            assert api(3, "accounts/" + addr) == api(0, "accounts/" + addr)
+        assert api(0, idle) == before
+        approval = dict(proposal=proposal, release=digest, first=751)
+        assert status["v4_approval"] == approval and not status["proposals"]
+        assert status["scheduled"] is None
+        print("v3 stopped at 750, v4 continued to", status["height"], flush=True)
+        roll(3)
+        roll(1)
+        until(lambda s: all(api(i)["height"] >= 780 for i in IDS))
+        for i in IDS:
+            assert api(i, "status")["chain_id"] == chain
+            assert api(i)["next_version"] == 4 and api(i)["v4_approval"] == approval
+        previous = api(0, "blocks/747")["hash"]
+        for height in range(748, 781):
+            path = f"blocks/{height}"
+            block = api(0, path)
+            assert block["parent_hash"] == previous
+            previous = block["hash"]
+            for i in range(1, 4):
+                peer = api(i, path)
+                assert peer["hash"] == previous and peer["state_root"] == block["state_root"]
+        print("PASS through 780", previous)
+    finally:
+        for node in nodes.values():
+            node.terminate()
+        for node in nodes.values():
+            try:
+                node.wait(timeout=10)
+            except sp.TimeoutExpired:
+                node.kill()
+                node.wait()
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run without -O to enable assertions")
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        old = build(work / "old", BASE)
+        new = build(work / "new", "HEAD")
+        manifest = work / "new/crates/qubit-core/src/state/v4.manifest"
+        rehearse(work, old, new, hashlib.sha3_256(manifest.read_bytes()).hexdigest())

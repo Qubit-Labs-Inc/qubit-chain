@@ -104,3 +104,5 @@ A failed request returns `{"error": "<reason>"}` with code 400 (bad request), 40
 The target is null before v3 and while a winner is pending. Each proposal has an `id`, `proposer`, `version`, `release` digest, `first` height, `ready_power` and an array of validator addresses in `ready_validators`. The scheduled ID is provisional until the final boundary check. An unsupported next version sets `upgrade_required` to true.
 
 Block transactions can have type `propose_upgrade`, `upgrade_ready` or `withdraw_readiness`. Their `upgrade` object contains the release, version and first height for proposals, or the proposal ID for signals and withdrawals. Other transactions return null for this field. See [upgrade rules](UPGRADES.md).
+
+On v4-capable builds, `v4_approval` is null until the first v4 block finalizes. Afterward it contains `proposal` (the approved transaction hash), `release` (the protocol manifest digest) and `first` (the activation height). It survives subsequent rounds. A mismatched manifest sets `upgrade_required` even when the node recognizes the version number.
