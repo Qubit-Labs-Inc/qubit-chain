@@ -37,7 +37,7 @@ pub fn render(h: &NodeHealth) -> String {
     gauge(
         &mut s,
         "halted",
-        "1 if consensus halted for insufficient validators",
+        "1 if consensus halted for insufficient validators or an unsupported upgrade",
         h.halted as u64,
     );
     gauge(

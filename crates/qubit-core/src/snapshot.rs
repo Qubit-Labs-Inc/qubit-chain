@@ -15,7 +15,16 @@ use crate::transaction::SignedTransaction;
 
 /// On-disk format version. Bump on any breaking change to [`ChainSnapshot`]'s
 /// encoding and add a migration path in [`ChainSnapshot::decode`].
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
+const LEGACY_SCHEMA: u32 = 11;
+
+fn schema(state: &StateSnapshot) -> u32 {
+    if state.protocol.has_governance() {
+        SCHEMA_VERSION
+    } else {
+        LEGACY_SCHEMA
+    }
+}
 
 /// Full durable snapshot of a node's chain state at a finalized height.
 ///
@@ -26,8 +35,7 @@ pub const SCHEMA_VERSION: u32 = 11;
 /// reconstruct without full replay.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChainSnapshot {
-    /// Schema version this snapshot was written with. Always [`SCHEMA_VERSION`]
-    /// for freshly created snapshots.
+    /// Keep writing schema 11 until the first v3 block is committed.
     pub schema_version: u32,
     pub finalized_height: u64,
     pub last_finalized_hash: [u8; 32],
@@ -49,7 +57,7 @@ impl ChainSnapshot {
         mempool: Vec<SignedTransaction>,
     ) -> Self {
         Self {
-            schema_version: SCHEMA_VERSION,
+            schema_version: schema(&state),
             finalized_height,
             last_finalized_hash,
             state,
@@ -63,7 +71,7 @@ impl ChainSnapshot {
     /// silently misinterpreting bytes.
     pub fn decode(buf: &[u8]) -> Result<Self, CoreError> {
         let (schema_version, mut off) = u32::decode(buf)?;
-        if schema_version != SCHEMA_VERSION {
+        if !matches!(schema_version, LEGACY_SCHEMA | SCHEMA_VERSION) {
             return Err(CoreError::UnsupportedSchema {
                 found: schema_version,
                 supported: SCHEMA_VERSION,
@@ -74,6 +82,9 @@ impl ChainSnapshot {
         let (last_finalized_hash, n) = <[u8; 32]>::decode(&buf[off..])?;
         off += n;
         let (state, n) = StateSnapshot::decode(&buf[off..])?;
+        if schema_version != schema(&state) {
+            return Err(CoreError::InvalidEncoding);
+        }
         off += n;
 
         let (ev_len, n) = u32::decode(&buf[off..])?;

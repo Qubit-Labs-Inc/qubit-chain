@@ -6,6 +6,7 @@
 //! Field ordering in the encoding is fixed; changing it is a breaking on-disk
 //! format change and must be gated behind the storage schema version.
 
+use super::upgrades::Upgrades;
 use crate::account::{Account, Address, Amount};
 use crate::active_set::ActiveSet;
 use crate::codec::{Decode, Encode};
@@ -22,6 +23,7 @@ pub struct StateSnapshot {
     /// Which rules apply from which height. Stored so a restart cannot quietly
     /// swap in a different schedule than the one the chain has been following.
     pub protocol: ProtocolSchedule,
+    pub upgrades: Upgrades,
     pub accounts: Vec<(Address, Account)>,
     pub validator_bonds: Vec<Amount>,
     pub applied_evidence_hashes: Vec<[u8; 32]>,
@@ -74,6 +76,9 @@ impl Encode for StateSnapshot {
         self.staking.encode(out);
         self.base_fee.encode(out);
         crate::vesting::encode_grants(&self.grants, out);
+        if self.protocol.has_governance() {
+            self.upgrades.encode(out);
+        }
     }
 }
 
@@ -173,8 +178,16 @@ impl Decode for StateSnapshot {
         let (grants, n) = crate::vesting::decode_grants(&buf[off..])?;
         off += n;
 
+        let upgrades = if protocol.has_governance() {
+            let (u, n) = Upgrades::decode(&buf[off..])?;
+            off += n;
+            u
+        } else {
+            Upgrades::default()
+        };
         Ok((
             StateSnapshot {
+                upgrades,
                 chain_id,
                 protocol,
                 accounts,
@@ -199,6 +212,7 @@ mod tests {
     #[test]
     fn snapshot_round_trips_through_codec() {
         let snap = StateSnapshot {
+            upgrades: Upgrades::default(),
             chain_id: [5u8; 32],
             protocol: ProtocolSchedule::new(vec![(0, 1), (500, 2)]).unwrap(),
             accounts: vec![

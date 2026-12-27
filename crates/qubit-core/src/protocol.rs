@@ -63,6 +63,14 @@ impl ProtocolSchedule {
         &self.activations
     }
 
+    /// Only the committed schedule changes the format. A future release
+    /// configured in the binary must leave historical roots untouched.
+    pub fn has_governance(&self) -> bool {
+        self.activations
+            .iter()
+            .any(|(_, v)| *v == crate::state::upgrades::GOVERNANCE_VERSION)
+    }
+
     /// Version that blocks at `height` must carry.
     pub fn version_at(&self, height: u64) -> u32 {
         self.activations

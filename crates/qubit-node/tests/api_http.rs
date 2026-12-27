@@ -52,6 +52,17 @@ fn it_answers_with_the_documented_fields() {
         assert!(status.contains(field), "{field} missing from {status}");
     }
 
+    let (code, upgrades) = request(addr, "GET /v1/upgrades");
+    assert_eq!(code, 200);
+    for field in [
+        r#""proposals":[]"#,
+        r#""scheduled":null"#,
+        r#""proposal_target":null"#,
+        r#""upgrade_required":false"#,
+    ] {
+        assert!(upgrades.contains(field), "{field} missing from {upgrades}");
+    }
+
     let (code, block) = request(addr, "GET /v1/blocks/0");
     assert_eq!(code, 200);
     assert!(block.contains("\"proposer\":null,"), "{block}");

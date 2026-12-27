@@ -13,13 +13,19 @@ const TAG_TRANSFER: u8 = 0;
 const TAG_BOND: u8 = 1;
 const TAG_BEGIN_UNBOND: u8 = 2;
 const TAG_UNJAIL: u8 = 3;
+const TAG_PROPOSE: u8 = 4;
+const TAG_READY: u8 = 5;
+const TAG_WITHDRAW: u8 = 6;
 
 /// What a transaction does. The kind is part of the signed bytes, so a
 /// signature for one kind can never be replayed as another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TxBody {
     /// Move coins between accounts.
-    Transfer { recipient: Address, value: Amount },
+    Transfer {
+        recipient: Address,
+        value: Amount,
+    },
     /// Lock `amount` from the sender's balance as validator stake. The sender's
     /// signing key becomes the validator's identity; `kem_key` is the key peers
     /// use to open an encrypted connection to it.
@@ -29,16 +35,34 @@ pub enum TxBody {
     },
     /// Start withdrawing `amount` of the sender's stake. Coins stay locked and
     /// slashable until the unbonding period ends.
-    BeginUnbond { amount: Amount },
+    BeginUnbond {
+        amount: Amount,
+    },
     /// Ask to rejoin after a downtime jail has run out.
     Unjail,
+    /// Commit to the exact release manifest and intended first block.
+    ProposeUpgrade {
+        version: u32,
+        release: [u8; 32],
+        first: u64,
+    },
+    /// Bind the signal to the signed proposal, including its nonce and chain.
+    UpgradeReady {
+        proposal: [u8; 32],
+    },
+    WithdrawReadiness {
+        proposal: [u8; 32],
+    },
 }
 
 impl TxBody {
     /// True for the kinds that touch the validator registry. These only exist
     /// from protocol version 2 on.
     pub fn is_staking(&self) -> bool {
-        !matches!(self, TxBody::Transfer { .. })
+        matches!(
+            self,
+            Self::Bond { .. } | Self::BeginUnbond { .. } | Self::Unjail
+        )
     }
 }
 
@@ -60,6 +84,24 @@ impl Encode for TxBody {
                 amount.encode(out);
             }
             TxBody::Unjail => TAG_UNJAIL.encode(out),
+            Self::ProposeUpgrade {
+                version,
+                release,
+                first,
+            } => {
+                TAG_PROPOSE.encode(out);
+                version.encode(out);
+                release.encode(out);
+                first.encode(out);
+            }
+            Self::UpgradeReady { proposal } => {
+                TAG_READY.encode(out);
+                proposal.encode(out);
+            }
+            Self::WithdrawReadiness { proposal } => {
+                TAG_WITHDRAW.encode(out);
+                proposal.encode(out);
+            }
         }
     }
 }
@@ -91,6 +133,28 @@ impl Decode for TxBody {
                 TxBody::BeginUnbond { amount }
             }
             TAG_UNJAIL => TxBody::Unjail,
+            TAG_PROPOSE => {
+                let (version, n) = u32::decode(&buf[off..])?;
+                off += n;
+                let (release, n) = <[u8; 32]>::decode(&buf[off..])?;
+                off += n;
+                let (first, n) = u64::decode(&buf[off..])?;
+                off += n;
+                Self::ProposeUpgrade {
+                    version,
+                    release,
+                    first,
+                }
+            }
+            TAG_READY | TAG_WITHDRAW => {
+                let (proposal, n) = <[u8; 32]>::decode(&buf[off..])?;
+                off += n;
+                if tag == TAG_READY {
+                    Self::UpgradeReady { proposal }
+                } else {
+                    Self::WithdrawReadiness { proposal }
+                }
+            }
             // An unknown kind is refused outright rather than skipped: a node
             // that guessed at it could disagree with its peers about the block.
             _ => return Err(CoreError::InvalidEncoding),
@@ -136,7 +200,11 @@ impl Transaction {
         match &self.body {
             TxBody::Transfer { value, .. } => *value,
             TxBody::Bond { amount, .. } => *amount,
-            TxBody::BeginUnbond { .. } | TxBody::Unjail => 0,
+            TxBody::BeginUnbond { .. }
+            | TxBody::Unjail
+            | TxBody::ProposeUpgrade { .. }
+            | TxBody::UpgradeReady { .. }
+            | TxBody::WithdrawReadiness { .. } => 0,
         }
     }
 
@@ -248,6 +316,13 @@ mod tests {
             },
             TxBody::BeginUnbond { amount: 40 },
             TxBody::Unjail,
+            TxBody::ProposeUpgrade {
+                version: 4,
+                release: [7; 32],
+                first: 3001,
+            },
+            TxBody::UpgradeReady { proposal: [8; 32] },
+            TxBody::WithdrawReadiness { proposal: [8; 32] },
         ];
         bodies
             .into_iter()
@@ -336,19 +411,19 @@ mod tests {
     }
 
     #[test]
-    fn only_transfers_are_not_staking() {
+    fn only_registry_changes_are_staking() {
         let kp = DsaKeypair::generate();
         let flags: Vec<bool> = every_kind(kp.public.0)
             .iter()
             .map(|t| t.body.is_staking())
             .collect();
-        assert_eq!(flags, vec![false, true, true, true]);
+        assert_eq!(flags, vec![false, true, true, true, false, false, false]);
     }
 
     #[test]
     fn only_transfers_and_bonds_take_coins_from_the_balance() {
         let kp = DsaKeypair::generate();
         let debits: Vec<Amount> = every_kind(kp.public.0).iter().map(|t| t.debit()).collect();
-        assert_eq!(debits, vec![100, 5_000, 0, 0]);
+        assert_eq!(debits, vec![100, 5_000, 0, 0, 0, 0, 0]);
     }
 }
