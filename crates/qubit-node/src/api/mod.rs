@@ -110,6 +110,7 @@ impl Api {
         let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
         match parts.as_slice() {
             ["v1", "status"] => self.status(),
+            ["v1", "upgrades"] => Ok(self.upgrades()),
             ["v1", "blocks"] => self.blocks(query),
             ["v1", "blocks", height] => self.block(height),
             ["v1", "validators"] => Ok(self.validators()),
@@ -207,6 +208,72 @@ impl Api {
         ])
     }
 
+    fn upgrades(&self) -> Json {
+        let engine = self.consensus.lock().unwrap();
+        let state = engine.state();
+        let height = engine.finalized_height();
+        let next = height.saturating_add(1);
+        let version = state.protocol_version_at(next);
+        let u = state.upgrades();
+        let counts = state.readiness(next);
+        let view = state.view_at(next);
+        let proposals = Json::list(u.proposals.iter().map(|(id, p)| {
+            object([
+                ("id", Json::hex(id)),
+                ("proposer", Json::hex(&p.proposer.0)),
+                ("version", u64::from(p.version).into()),
+                ("release", Json::hex(&p.release)),
+                ("first", p.first.into()),
+                (
+                    "ready_power",
+                    Json::amount(counts.get(id).copied().unwrap_or(0)),
+                ),
+                (
+                    "ready_validators",
+                    Json::list(
+                        u.votes
+                            .iter()
+                            .filter(|(_, vote)| *vote == id)
+                            .map(|(addr, _)| Json::hex(&addr.0)),
+                    ),
+                ),
+            ])
+        }));
+        let accepting = (qubit_core::state::upgrades::GOVERNANCE_VERSION
+            ..=qubit_core::state::upgrades::V4)
+            .contains(&version)
+            && u.scheduled.is_none();
+        object([
+            ("height", height.into()),
+            ("next_version", u64::from(version).into()),
+            (
+                "v4_approval",
+                u.v4.as_ref()
+                    .map(|a| {
+                        object([
+                            ("proposal", Json::hex(&a.proposal)),
+                            ("release", Json::hex(&a.release)),
+                            ("first", a.first.into()),
+                        ])
+                    })
+                    .into(),
+            ),
+            ("upgrade_required", (!state.supports_height(next)).into()),
+            (
+                "proposal_target",
+                if accepting {
+                    state.upgrade_target(next).into()
+                } else {
+                    Json::null()
+                },
+            ),
+            ("total_power", Json::amount(view.total_power())),
+            ("required_power", Json::amount(view.quorum_power())),
+            ("scheduled", u.scheduled.map(|id| Json::hex(&id)).into()),
+            ("proposals", proposals),
+        ])
+    }
+
     fn validators(&self) -> Json {
         let engine = self.consensus.lock().unwrap();
         let state = engine.state();
@@ -288,9 +355,30 @@ fn transaction_json(signed: &SignedTransaction) -> Json {
         TxBody::Bond { amount, .. } => ("bond", None, Some(*amount)),
         TxBody::BeginUnbond { amount } => ("unbond", None, Some(*amount)),
         TxBody::Unjail => ("unjail", None, None),
+        TxBody::ProposeUpgrade { .. } => ("propose_upgrade", None, None),
+        TxBody::UpgradeReady { .. } => ("upgrade_ready", None, None),
+        TxBody::WithdrawReadiness { .. } => ("withdraw_readiness", None, None),
     };
     object([
         ("hash", Json::hex(&signed.hash())),
+        (
+            "upgrade",
+            match &tx.body {
+                TxBody::ProposeUpgrade {
+                    version,
+                    release,
+                    first,
+                } => object([
+                    ("version", u64::from(*version).into()),
+                    ("release", Json::hex(release)),
+                    ("first", (*first).into()),
+                ]),
+                TxBody::UpgradeReady { proposal } | TxBody::WithdrawReadiness { proposal } => {
+                    object([("proposal", Json::hex(proposal))])
+                }
+                _ => Json::null(),
+            },
+        ),
         ("type", kind.into()),
         ("from", address_json(&tx.sender)),
         ("to", to.map(|a| Json::hex(&a.0)).into()),

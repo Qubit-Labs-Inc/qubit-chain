@@ -752,7 +752,10 @@ mod tests {
 
         let loaded = store.load_snapshot().unwrap().unwrap();
         assert_eq!(loaded, snap);
-        assert_eq!(loaded.schema_version, SCHEMA_VERSION);
+        assert_eq!(
+            loaded.schema_version, 11,
+            "pre-v3 snapshots stay readable by v2"
+        );
 
         let block = store.load_block(0).unwrap().unwrap();
         assert_eq!(block, genesis);

@@ -21,11 +21,14 @@ use crate::validator::{
 use crate::validator_set::ValidatorSetKeys;
 
 mod epoch;
+mod migration;
 mod restore;
 mod snapshot;
+pub mod upgrades;
 mod views;
 pub use epoch::ACTIVE_SET_HISTORY;
 pub use snapshot::StateSnapshot;
+use upgrades::{Upgrades, GOVERNANCE_VERSION};
 
 #[cfg(test)]
 mod activation_tests;
@@ -41,6 +44,8 @@ mod reward_tests;
 mod slashing_tests;
 #[cfg(test)]
 mod staking_tests;
+#[cfg(test)]
+mod upgrade_tests;
 #[cfg(test)]
 mod vesting_tests;
 #[cfg(test)]
@@ -94,6 +99,7 @@ pub struct StateMachine {
     chain_id: [u8; 32],
     /// Which rule set applies at which height.
     protocol: ProtocolSchedule,
+    upgrades: Upgrades,
     accounts: BTreeMap<Address, Account>,
     /// Bonded stake per validator, indexed by id.
     validator_bonds: Vec<Amount>,
@@ -130,6 +136,7 @@ impl StateMachine {
         Self {
             chain_id: derive_chain_id(network, &validator_set),
             protocol: ProtocolSchedule::default(),
+            upgrades: Upgrades::default(),
             validator_set,
             accounts: BTreeMap::new(),
             validator_bonds: vec![0; count],
@@ -241,7 +248,7 @@ impl StateMachine {
     pub fn tx_context(&self, height: u64) -> TxContext {
         TxContext {
             height,
-            protocol_version: self.protocol.version_at(height),
+            protocol_version: self.protocol_version_at(height),
             proposer: None,
         }
     }
@@ -255,7 +262,7 @@ impl StateMachine {
         evidence: &EquivocationEvidence,
         height: u64,
     ) -> Result<(), CoreError> {
-        if self.protocol.version_at(height) >= STAKING_VERSION {
+        if self.protocol_version_at(height) >= STAKING_VERSION {
             evidence.verify_signer(&self.chain_id)
         } else {
             evidence.verify(&self.chain_id, &self.validator_set)
@@ -294,16 +301,6 @@ impl StateMachine {
     pub fn min_bond(&self) -> Result<Amount, CoreError> {
         let supply = self.total_supply().ok_or(CoreError::Overflow)?;
         Ok(self.staking.min_bond(supply))
-    }
-
-    /// Protocol version blocks at `height` must carry.
-    pub fn protocol_version_at(&self, height: u64) -> u32 {
-        self.protocol.version_at(height)
-    }
-
-    /// Whether this build implements the rules in force at `height`.
-    pub fn supports_height(&self, height: u64) -> bool {
-        self.protocol.is_supported_at(height)
     }
 
     /// The id wallets must sign transactions for.
@@ -371,13 +368,13 @@ impl StateMachine {
 
     fn apply_block_contents(&mut self, block: &Block, verify_cert: bool) -> Result<(), CoreError> {
         let height = block.header.height;
-        if !self.protocol.is_supported_at(height) {
+        if !self.supports_height(height) {
             return Err(CoreError::UpgradeRequired {
                 height,
-                version: self.protocol.version_at(height),
+                version: self.protocol_version_at(height),
             });
         }
-        let expected = self.protocol.version_at(height);
+        let expected = self.protocol_version_at(height);
         if block.header.protocol_version != expected {
             return Err(CoreError::WrongProtocolVersion {
                 height,
@@ -413,6 +410,9 @@ impl StateMachine {
         // votes for the block, not after it fails to apply.
         let last_commit_mask = self.verify_last_commit(block)?;
 
+        // Both preview and finalization run on a disposable copy. Never
+        // migrate at startup or mutate the already certified parent root.
+        self.migrate_for_block(height)?;
         self.apply_evidence(&block.evidence, height, expected)?;
 
         let ctx = TxContext {
@@ -518,7 +518,7 @@ impl StateMachine {
         evidence: &EquivocationEvidence,
         height: u64,
     ) -> Result<(), CoreError> {
-        let version = self.protocol.version_at(height);
+        let version = self.protocol_version_at(height);
         self.apply_evidence(std::slice::from_ref(evidence), height, version)
     }
 
@@ -932,6 +932,9 @@ impl StateMachine {
                     .check_begin_unbond(key, *amount, self.release_height(ctx.height)?)?;
             }
             TxBody::Unjail => self.registry.check_unjail(key, ctx.height)?,
+            TxBody::ProposeUpgrade { .. }
+            | TxBody::UpgradeReady { .. }
+            | TxBody::WithdrawReadiness { .. } => self.check_upgrade(signed, ctx)?,
         }
         Ok(())
     }
@@ -994,6 +997,9 @@ impl StateMachine {
                 self.registry.begin_unbond(key, *amount, release)?;
             }
             TxBody::Unjail => self.registry.unjail(key, ctx.height)?,
+            TxBody::ProposeUpgrade { .. }
+            | TxBody::UpgradeReady { .. }
+            | TxBody::WithdrawReadiness { .. } => self.record_upgrade(signed),
         }
 
         let sender_acct = self.accounts.entry(sender).or_default();
@@ -1035,7 +1041,7 @@ impl StateMachine {
     /// starts staking at height 1, when it hands the fixed validators over.
     /// Errors are left for applying the block to report.
     pub fn settle_genesis(&mut self) {
-        let _ = self.settle_staking(0, self.protocol.version_at(0));
+        let _ = self.settle_staking(0, self.protocol_version_at(0));
     }
 
     /// The staking work that ends a block: pay out matured withdrawals, and at
@@ -1050,7 +1056,7 @@ impl StateMachine {
         // its genesis block does the handover itself.)
         if (protocol_version < STAKING_VERSION || height == 0)
             && self.active_sets.is_empty()
-            && self.protocol.version_at(height + 1) >= STAKING_VERSION
+            && self.protocol_version_at(height + 1) >= STAKING_VERSION
         {
             self.activate_staking(height + 1)?;
         }
@@ -1061,6 +1067,9 @@ impl StateMachine {
         self.release_vested(height)?;
         if self.is_epoch_boundary(height) {
             self.run_epoch_boundary(height)?;
+            if (GOVERNANCE_VERSION..=upgrades::V4).contains(&protocol_version) {
+                self.settle_upgrades(height)?;
+            }
         }
         Ok(())
     }
@@ -1107,7 +1116,16 @@ impl StateMachine {
     /// the layout does.
     pub fn state_root(&self) -> [u8; 32] {
         let mut buf = Vec::new();
-        buf.extend_from_slice(b"qubit-state-root/v7");
+        if self.protocol.has_governance() {
+            buf.extend_from_slice(if self.upgrades.v4.is_some() {
+                b"qubit-state-root/v9"
+            } else {
+                b"qubit-state-root/v8"
+            });
+            self.upgrades.encode(&mut buf);
+        } else {
+            buf.extend_from_slice(b"qubit-state-root/v7");
+        }
         self.chain_id.encode(&mut buf);
 
         let activations = self.protocol.activations();
@@ -1286,6 +1304,7 @@ impl StateMachine {
         StateSnapshot {
             chain_id: self.chain_id,
             protocol: self.protocol.clone(),
+            upgrades: self.upgrades.clone(),
             accounts,
             validator_bonds: self.validator_bonds.clone(),
             applied_evidence_hashes,
@@ -1306,6 +1325,9 @@ impl StateMachine {
         snapshot: StateSnapshot,
     ) -> Result<Self, CoreError> {
         snapshot.staking.validate()?;
+        if !snapshot.protocol.has_governance() && snapshot.upgrades != Upgrades::default() {
+            return Err(CoreError::InvalidEncoding);
+        }
         for g in &snapshot.grants {
             g.validate()?;
         }
@@ -1331,6 +1353,7 @@ impl StateMachine {
             // change to the validator set.
             chain_id: snapshot.chain_id,
             protocol: snapshot.protocol,
+            upgrades: snapshot.upgrades,
             validator_set,
             accounts,
             validator_bonds: snapshot.validator_bonds,

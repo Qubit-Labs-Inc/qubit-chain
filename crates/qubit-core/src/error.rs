@@ -1,6 +1,7 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CoreError {
     InvalidEncoding,
+    InvalidUpgrade(&'static str),
     /// The node's pending-transaction pool turned the transaction away (full,
     /// or the sender already has its share). Says nothing about the transaction
     /// itself, which may be fine to send again later.

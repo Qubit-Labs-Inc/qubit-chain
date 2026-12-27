@@ -11,6 +11,7 @@ You can run your tool beside any node. All nodes give the same answers for the b
 | Request | Returns |
 | --- | --- |
 | `GET /v1/status` | Chain id, latest block, epoch, fee and supply |
+| `GET /v1/upgrades` | Finalized proposals, stake-weighted readiness and next protocol version |
 | `GET /v1/blocks?limit=20&before=51000` | Blocks, newest first. Both values are optional. `limit` is at most 50; `before` pages back from that height |
 | `GET /v1/blocks/<height>` | One block |
 | `GET /v1/validators` | Everyone who has bonded stake |
@@ -95,3 +96,13 @@ A failed request returns `{"error": "<reason>"}` with code 400 (bad request), 40
 - **Blocks carry no clock time.** Record when you first saw a block. They come about every 5 to 6 seconds.
 - **There is no search by transaction hash or address history.** Build that index from the blocks.
 - **The testnet may be reset.** If `chain_id` changes, start over.
+
+### Upgrade readiness
+
+`GET /v1/upgrades` returns the finalized `height`, `next_version`, `upgrade_required`, `proposal_target`, `total_power`, `required_power`, `scheduled` and `proposals`. Voting power is a decimal string in base units. The threshold uses the active set for the next block. The chain rechecks the incoming set at the boundary.
+
+The target is null before v3 and while a winner is pending. Each proposal has an `id`, `proposer`, `version`, `release` digest, `first` height, `ready_power` and an array of validator addresses in `ready_validators`. The scheduled ID is provisional until the final boundary check. An unsupported next version sets `upgrade_required` to true.
+
+Block transactions can have type `propose_upgrade`, `upgrade_ready` or `withdraw_readiness`. Their `upgrade` object contains the release, version and first height for proposals, or the proposal ID for signals and withdrawals. Other transactions return null for this field. See [upgrade rules](UPGRADES.md).
+
+On v4-capable builds, `v4_approval` is null until the first v4 block finalizes. Afterward it contains `proposal` (the approved transaction hash), `release` (the protocol manifest digest) and `first` (the activation height). It survives subsequent rounds. A mismatched manifest sets `upgrade_required` even when the node recognizes the version number.
