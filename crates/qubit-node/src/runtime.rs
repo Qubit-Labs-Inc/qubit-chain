@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent};
+use qubit_consensus::message::ConsensusMessage;
 use qubit_core::Checkpoint;
 use qubit_crypto::DsaPublicKey;
 use qubit_network::{GossipNode, NetworkMessage, NodeId};
@@ -119,7 +120,15 @@ impl NodeRuntime {
                 last_tick = Instant::now();
             }
 
-            std::thread::sleep(LOOP_IDLE);
+            // A relayed vote can unblock a round. Wake immediately for it
+            // while keeping the existing polling interval for idle peers.
+            match self.outbound.recv_timeout(LOOP_IDLE) {
+                Ok(msg) => self.handle_outbound(msg),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    std::thread::sleep(LOOP_IDLE)
+                }
+            }
         }
     }
 
@@ -145,15 +154,21 @@ impl NodeRuntime {
     }
 
     fn drain_outbound(&self) {
-        while let Ok(msg) = self.outbound.try_recv() {
-            match msg {
-                OutboundMsg::LocalSubmit((tx, events)) => {
-                    self.dispatch(events);
-                    self.gossip.broadcast_transaction(&tx);
-                }
-                OutboundMsg::IngestEvents(events) => {
-                    self.dispatch(events);
-                }
+        // Give gossip and catch-up a turn even if RPC input never runs dry.
+        for msg in self.outbound.try_iter().take(64) {
+            self.handle_outbound(msg);
+        }
+    }
+
+    fn handle_outbound(&self, msg: OutboundMsg) {
+        match msg {
+            OutboundMsg::Consensus(msg) => self.handle_consensus(*msg),
+            OutboundMsg::LocalSubmit((tx, events)) => {
+                self.dispatch(events);
+                self.gossip.broadcast_transaction(&tx);
+            }
+            OutboundMsg::IngestEvents(events) => {
+                self.dispatch(events);
             }
         }
     }
@@ -167,6 +182,13 @@ impl NodeRuntime {
             &self.registry,
             events,
         );
+    }
+
+    fn handle_consensus(&self, message: ConsensusMessage) {
+        // Dispatch (including durable writes) before taking another message.
+        // Release the engine lock before disk I/O and peer broadcasts.
+        let events = self.consensus.lock().unwrap().handle_message(message);
+        self.dispatch(events);
     }
 
     fn drain_gossip(&self) {
@@ -188,10 +210,7 @@ impl NodeRuntime {
                             "consensus msg recv: vote"
                         ),
                     }
-                    let mut engine = self.consensus.lock().unwrap();
-                    let events = engine.handle_message(cm);
-                    drop(engine);
-                    self.dispatch(events);
+                    self.handle_consensus(cm);
                 }
                 NetworkMessage::Transaction(tx) => {
                     // Only a transaction that is new to us is passed on. The

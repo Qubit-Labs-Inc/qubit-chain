@@ -64,7 +64,7 @@ fn make_key(id: u8, key_file: &Path) -> String {
         .to_string()
 }
 
-fn spawn(id: u8, genesis: &Path) -> Child {
+fn spawn(id: u8, genesis: &Path, seconds: u64) -> Child {
     let seeds = (0..VALIDATORS)
         .filter(|&p| p != id)
         .map(|p| format!("{p}@{}", gossip_addr(p)))
@@ -72,6 +72,7 @@ fn spawn(id: u8, genesis: &Path) -> Child {
         .join(",");
     Command::new(node_bin())
         .args(["--id", &id.to_string()])
+        .args(["--min-block-seconds", &seconds.to_string()])
         .args(["--listen", &gossip_addr(id).to_string()])
         .args(["--rpc", &rpc(id).to_string()])
         .args(["--bootstrap-peers", &seeds])
@@ -95,9 +96,22 @@ fn wait_until(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
     }
 }
 
-#[test]
-#[ignore]
-fn a_network_starts_from_a_genesis_file_with_the_decided_allocation() {
+// Both tests use the same loopback ports and disposable directory.
+static NETWORK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[derive(Default)]
+struct Nodes(Vec<Child>);
+
+impl Drop for Nodes {
+    fn drop(&mut self) {
+        for node in &mut self.0 {
+            let _ = node.kill();
+            let _ = node.wait();
+        }
+    }
+}
+
+fn start_network(seconds: u64) -> Nodes {
     let _ = std::fs::remove_dir_all(dir());
     std::fs::create_dir_all(dir()).unwrap();
 
@@ -124,10 +138,21 @@ fn a_network_starts_from_a_genesis_file_with_the_decided_allocation() {
     assert!(check.status.success(), "genesis check");
     assert!(String::from_utf8_lossy(&check.stdout).contains("genesis block"));
 
-    let mut nodes: Vec<Child> = (0..VALIDATORS).map(|id| spawn(id, &genesis)).collect();
+    let mut nodes = Nodes::default();
+    for id in 0..VALIDATORS {
+        nodes.0.push(spawn(id, &genesis, seconds));
+    }
     wait_until("nodes to start", Duration::from_secs(60), || {
         (0..VALIDATORS).all(|id| rpc_get_status(rpc(id)).is_ok())
     });
+    nodes
+}
+
+#[test]
+#[ignore]
+fn a_network_starts_from_a_genesis_file_with_the_decided_allocation() {
+    let _guard = NETWORK.lock().unwrap();
+    let nodes = start_network(6);
     wait_until("blocks to advance", Duration::from_secs(90), || {
         (0..VALIDATORS).all(|id| {
             rpc_get_status(rpc(id))
@@ -154,9 +179,50 @@ fn a_network_starts_from_a_genesis_file_with_the_decided_allocation() {
         "{founder}"
     );
 
-    for node in &mut nodes {
-        let _ = node.kill();
-        let _ = node.wait();
-    }
+    drop(nodes);
     let _ = std::fs::remove_dir_all(dir());
+}
+
+#[test]
+#[ignore]
+fn unpaced_rpc_and_gossip_persist_a_contiguous_epoch() {
+    let _guard = NETWORK.lock().unwrap();
+    let mut nodes = start_network(0);
+    // With pacing disabled, the next height can arrive over gossip while
+    // the preceding RPC message is still queued. Check disk, not just RAM.
+    const TARGET: u64 = 1_001;
+    wait_until("durable epoch", Duration::from_secs(600), || {
+        for child in &mut nodes.0 {
+            assert!(child.try_wait().unwrap().is_none(), "validator stopped");
+        }
+        (0..VALIDATORS).all(|id| {
+            qubit_node::rpc::rpc_get_block(rpc(id), TARGET).is_ok_and(|block| block.is_some())
+        })
+    });
+    drop(nodes);
+    let stores: Vec<_> = (0..VALIDATORS)
+        .map(|id| {
+            let file = dir().join(format!("data{id}/validator-{id}.redb"));
+            qubit_storage::ChainStore::open(file).unwrap()
+        })
+        .collect();
+    let mut parent = None;
+    for height in 0..=TARGET {
+        let mut expected = None;
+        for store in &stores {
+            let block = store
+                .load_block(height)
+                .unwrap()
+                .expect("missing durable block");
+            assert_eq!(block.header.height, height);
+            if let Some(hash) = parent {
+                assert_eq!(block.header.prev_hash, hash);
+            }
+            let hash = block.hash();
+            assert_eq!(*expected.get_or_insert(hash), hash, "fork at {height}");
+        }
+        parent = expected;
+    }
+    drop(stores);
+    std::fs::remove_dir_all(dir()).unwrap();
 }
