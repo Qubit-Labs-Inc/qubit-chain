@@ -2,7 +2,7 @@
 //! against the shared consensus engine.
 
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::Duration;
 
 use crate::limits::{ConcurrencyLimit, PerIpLimit};
@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent, ConsensusStep};
+use qubit_consensus::message::ConsensusMessage;
 use qubit_core::codec::Decode;
 use qubit_core::transaction::SignedTransaction;
 use qubit_core::{Amount, ValidatorStatus};
@@ -30,6 +31,9 @@ pub type TxBroadcast = (SignedTransaction, Vec<ConsensusEvent>);
 const MAX_BLOCKS_PER_RANGE: usize = 64;
 
 pub enum OutboundMsg {
+    /// Only the runtime may advance the finalized height. Sending events
+    /// after advancing it here would let gossip or sync persist H+1 first.
+    Consensus(Box<ConsensusMessage>),
     /// Wallet / local RPC submit — gossip + relay to peers.
     LocalSubmit(TxBroadcast),
     /// Peer PushTx ingest — dispatch consensus follow-up only.
@@ -350,16 +354,97 @@ fn handle_client(
                 expected_proposer: d.expected_proposer,
             }
         }
-        RpcRequest::PushConsensus(msg) => {
-            let mut engine = consensus.lock().unwrap();
-            let events = engine.handle_message(msg);
-            drop(engine);
-            if !events.is_empty() {
-                let _ = outbound.send(OutboundMsg::IngestEvents(events));
-            }
-            RpcResponse::SubmitOk
-        }
+        RpcRequest::PushConsensus(msg) => enqueue_consensus(&outbound, msg),
     };
 
     write_response(&mut stream, &resp)
+}
+
+/// Acknowledgement means queued, just as an invalid or duplicate message
+/// previously got a receipt without a vote. Never wait on a saturated queue
+/// with a peer's request slot and large proposal held in memory.
+fn enqueue_consensus(outbound: &SyncSender<OutboundMsg>, msg: ConsensusMessage) -> RpcResponse {
+    match outbound.try_send(OutboundMsg::Consensus(Box::new(msg))) {
+        Ok(()) => RpcResponse::SubmitOk,
+        Err(TrySendError::Full(_)) => RpcResponse::Error("consensus queue full".into()),
+        Err(TrySendError::Disconnected(_)) => RpcResponse::Error("runtime stopped".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::sync_channel;
+
+    fn proposal() -> ConsensusMessage {
+        let (state, genesis) = qubit_core::dev_genesis();
+        let mut proposer = ConsensusEngine::with_dev_genesis(1, state, &genesis);
+        proposer
+            .start_height(1)
+            .into_iter()
+            .find_map(|event| match event {
+                ConsensusEvent::Broadcast(msg @ ConsensusMessage::Proposal(_)) => Some(msg),
+                _ => None,
+            })
+            .expect("height one proposal")
+    }
+
+    #[test]
+    fn consensus_queue_reports_overload_and_shutdown() {
+        let (tx, rx) = sync_channel(1);
+        let msg = proposal();
+        assert!(matches!(
+            enqueue_consensus(&tx, msg.clone()),
+            RpcResponse::SubmitOk
+        ));
+        assert!(matches!(
+            enqueue_consensus(&tx, msg.clone()),
+            RpcResponse::Error(_)
+        ));
+        assert!(matches!(rx.try_recv(), Ok(OutboundMsg::Consensus(queued)) if *queued == msg));
+        drop(rx);
+        assert!(matches!(enqueue_consensus(&tx, msg), RpcResponse::Error(_)));
+    }
+
+    #[test]
+    fn rpc_defers_a_valid_proposal_until_runtime_dispatch() {
+        use super::super::wire::rpc_call;
+        let (state, genesis) = qubit_core::dev_genesis();
+        let mut engine = ConsensusEngine::with_dev_genesis(0, state, &genesis);
+        engine.start_height(1);
+        let consensus = Arc::new(Mutex::new(engine));
+        let (tx, rx) = sync_channel(1);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let file = std::env::temp_dir().join(format!(
+            "qubit-queued-{}-{}.redb",
+            std::process::id(),
+            addr.port()
+        ));
+        let store = Arc::new(ChainStore::open(&file).unwrap());
+        let worker = consensus.clone();
+        let server = thread::spawn(move || {
+            handle_client(
+                listener.accept().unwrap().0,
+                worker,
+                store,
+                vec![],
+                Arc::new(HealthRegistry::new()),
+                tx,
+                ConcurrencyLimit::new(1),
+            )
+            .unwrap();
+        });
+        let response = rpc_call(addr, &RpcRequest::PushConsensus(proposal())).unwrap();
+        server.join().unwrap();
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(response.first(), Some(&1));
+        let mut engine = consensus.lock().unwrap();
+        assert!(!engine.debug_view().has_proposal);
+        let OutboundMsg::Consensus(msg) = rx.try_recv().unwrap() else {
+            panic!("expected raw consensus message")
+        };
+        engine.handle_message(*msg);
+        assert!(engine.debug_view().has_proposal);
+    }
 }

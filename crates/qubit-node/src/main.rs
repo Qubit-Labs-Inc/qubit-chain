@@ -24,8 +24,9 @@ use qubit_node::peer_file::PeerFile;
 use qubit_node::rpc;
 use qubit_node::runtime::{CatchUp, NodeRuntime};
 
-/// Messages from RPC threads waiting for the runtime loop.
-const OUTBOUND_QUEUE_CAPACITY: usize = 4096;
+/// The queue now carries whole proposals (up to a 4 MiB wire frame).
+/// Limit queued frames to 64 MiB of wire data on small validators.
+const OUTBOUND_QUEUE_CAPACITY: usize = 16;
 
 use bootstrap::{bootstrap_engine, Bootstrapped};
 use config::{parse_node_config, print_node_help, resolve_seeds};
