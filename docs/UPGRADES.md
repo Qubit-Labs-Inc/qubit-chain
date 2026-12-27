@@ -1,6 +1,17 @@
 # How upgrades work
 
-The first live upgrade is in development. **No activation is scheduled for qubit-testnet-1.** It is an unaudited testnet and may still be reset. Operators have nothing to change now.
+## Testnet release for block 92,001
+
+This build switches **qubit-testnet-1 to v3 at block 92,001**, expected around December 28–29, 2026 Central time at 5–6 seconds per block from height 57,182 on December 26. Block height controls the switch. Check the current height before updating. Qubit is an unaudited testnet and may be reset. Test coins have no value.
+
+V3 enables signed upgrade proposals and stake-weighted readiness for later changes. This first switch requires operator coordination. It has no automatic cancellation. No v4 activation is scheduled by this release.
+
+1. Confirm the release and height with the other operators before installing. Announce readiness and verify more than two-thirds of active power is ready. If coordination fails, agree on a replacement build before the boundary.
+2. Build the announced commit with `cargo build --release --locked -p qubit-node` or verify the published binary checksum. The earlier build without an activation height cannot follow v3.
+3. Stop the existing process, replace only the executable and restart the same service. Keep the current genesis, keys, database, signing journal and flags. Never sign with the same key twice or restore an older signing journal.
+4. Check `curl -fsS localhost:12400/v1/upgrades` on the default local API. Look for `"v3_activation":92001`. The next version is 2 through finalized height 91,999 and 3 at finalized height 92,000. Check health and advancing heights before updating another machine.
+5. If unable to update, stop the old validator **before** the boundary. If a validator kept signing on v2 after the switch, preserve the signing journal and check its last signed height before resuming. Never clear signing records to bypass a conflict.
+6. After activation confirm a common finalized block hash and state root on multiple peers at height 92,001. Do not downgrade after v3 finalizes.
 
 ## Two kinds of release
 
@@ -18,7 +29,7 @@ A node that knows the schedule stops voting at a version it cannot execute. A le
 
 The launch schedule determines the chain ID. The schedule in each snapshot also contributes to that block's state root. Changing either at startup would invalidate existing commitments.
 
-A future release can bind a first v3 height to the exact testnet chain ID. With 1,000 blocks per epoch, block 1,000 closes the first epoch and block 1,001 starts the next. The activation must be the first block of a later epoch. There is no local override or privileged node.
+This release binds the first v3 height to the exact testnet chain ID. With 1,000 blocks per epoch, block 1,000 closes the first epoch and block 1,001 starts the next. The activation must be the first block of a later epoch. There is no local override or privileged node.
 
 1. Replay through the last v2 block using the original schedule. The epoch closes under v2.
 2. Propose and verify the next block as v3. Verify its parent commit against the previous validator set.
@@ -53,7 +64,7 @@ Any reset will be announced in advance.
 
 ## Proposals under v3 (draft)
 
-The rules below apply only after the coordinated v3 release. They cannot select the first v3 height. The public testnet has no activation scheduled.
+The rules below apply only after the coordinated v3 release. They cannot select the first v3 height.
 
 An active validator can propose the next version once per proposal epoch. Several alternatives can compete. The signed transaction names v4, a nonzero 32-byte release manifest digest and the first block of the epoch after the confirmation epoch. Its transaction hash is the proposal ID. Proposing does not signal readiness. Every operation uses the validator's usual transaction nonce, chain ID and fees.
 
