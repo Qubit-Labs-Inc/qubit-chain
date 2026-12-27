@@ -382,7 +382,7 @@ fn submit(
     let (_, nonce) = rpc::rpc_get_account(rpc_addr, signer.address())?;
     let mut body = build(signer.dsa.public.0, nonce);
     if matches!(body.body, TxBody::Pool(_))
-        && info.protocol_version != qubit_core::state::upgrades::V7
+        && info.protocol_version < qubit_core::state::upgrades::V7
     {
         return Err("pool operations require protocol v7".into());
     }
@@ -401,10 +401,10 @@ fn submit(
         TxBody::ProposeUpgrade { .. }
             | TxBody::UpgradeReady { .. }
             | TxBody::WithdrawReadiness { .. }
-    ) && !(qubit_core::state::upgrades::GOVERNANCE_VERSION..=qubit_core::state::upgrades::V7)
+    ) && !(qubit_core::state::upgrades::GOVERNANCE_VERSION..=qubit_core::state::upgrades::V8)
         .contains(&info.protocol_version)
     {
-        return Err("upgrade transactions require protocol v3 through v7".into());
+        return Err("upgrade transactions require protocol v3 through v8".into());
     }
     (body.fee_cap, body.tip) = flags.fees(&info)?;
     let sig = signer.dsa.sign(&body.signing_bytes(&chain_id));

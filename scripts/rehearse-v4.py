@@ -20,7 +20,7 @@ def replace(path, old, new):
     path.write_text(source.replace(old, new))
 
 
-def build(directory, revision, *, fund_pool=False):
+def build(directory, revision, *, fund_pool=False, epoch=250):
     directory.mkdir()
     archive = sp.check_output(["git", "archive", revision], cwd=ROOT)
     sp.run(["tar", "-x", "-C", directory], input=archive, check=True)
@@ -29,7 +29,7 @@ def build(directory, revision, *, fund_pool=False):
     crates = directory / "crates"
     marker = "fn live_activation(&self) -> Option<u64> {"
     replace(crates / "qubit-core/src/state/migration.rs", marker,
-            marker + "\n        if self.staking.epoch_blocks == 250 {return Some(251);}")
+            marker + f"\n        if self.staking.epoch_blocks == {epoch} {{return Some({epoch + 1});}}")
     replace(crates / "qubit-node/src/bootstrap.rs",
             "if let Some(height) = network.staking_from {\n"
             "        let schedule = ProtocolSchedule::new(vec![(0, 1), (height, 2)])",
@@ -54,7 +54,7 @@ def api(i=0, path="upgrades"):
         return json.load(response)
 
 
-def rehearse(work, old, new, digest, v5_digest=None, v6_digest=None, pool_release=None, lag_v6=False):
+def rehearse(work, old, new, digest, v5_digest=None, v6_digest=None, pool_release=None, lag_v6=False, retry_manifests=None):
     nodes = {}
 
     def start(i, binary):
@@ -63,7 +63,7 @@ def rehearse(work, old, new, digest, v5_digest=None, v6_digest=None, pool_releas
             nodes[i] = sp.Popen([
                 binary, "--id", str(i), "--dev-keys", "--data-dir", f"data{i}",
                 "--listen", f"127.0.0.1:{33000+i}", "--peers", peers,
-                "--staking-from", "1", "--epoch-blocks", "250", "--min-block-seconds", "0",
+                "--staking-from", "1", "--epoch-blocks", "150" if retry_manifests else "250", "--min-block-seconds", "0",
             ], cwd=work, stdout=log, stderr=log)
 
     def wallet(*args):
@@ -118,6 +118,9 @@ def rehearse(work, old, new, digest, v5_digest=None, v6_digest=None, pool_releas
         for i, addr in enumerate(addresses):
             wallet("send", "--seed", str(i), "--to", addr, "--value", "10000")
         idle = "accounts/" + wallet("address", "--seed", "3")
+        if retry_manifests:
+            retry_rehearsal(chain, addresses, retry_manifests, wallet, until, roll)
+            return
         status = until(lambda s: s["height"] >= 251)
         assert status["next_version"] == 3 and status["proposal_target"] == 751
         before = api(0, idle)
@@ -297,6 +300,52 @@ def rehearse(work, old, new, digest, v5_digest=None, v6_digest=None, pool_releas
                 node.wait()
 
 
+def retry_rehearsal(chain, addresses, manifests, wallet, until, roll):
+    # Align activation with the observed block 2252 and the original dev
+    # validator set. The last process remains on v7 until after the retry.
+    for version in range(4, 9):
+        if version == 8:
+            for i in range(3):
+                roll(i)
+            until(lambda s: s["height"] >= 1951, timeout=240)
+        else:
+            until(lambda s: s["next_version"] == version - 1 and s["height"] >= 151)
+        target = api()["proposal_target"]
+        if version == 8:
+            assert target == 2251
+        digest = hashlib.sha3_256((manifests / f"v{version}.manifest").read_bytes()).hexdigest()
+        proposal = wallet("propose-upgrade", "--dev-validator", "0", "--version", str(version),
+                          "--first", str(target), "--release", digest).split("=")[-1]
+        until(lambda s: s["proposals"] and s["proposals"][0]["id"] == proposal)
+        for i in range(3):
+            wallet("ready", "--dev-validator", str(i), "--proposal", proposal)
+        status = until(lambda s: s["height"] >= target + 1)
+        assert status[f"v{version}_approval"] == dict(first=target, release=digest, proposal=proposal)
+        print("Activated", version, "at", target, flush=True)
+
+    until(lambda s: api(3)["height"] == 2250 and api(3)["upgrade_required"])
+    # At 2252 the first three legacy draws all select seat 2. A different
+    # first backup is guaranteed by the unit vectors, independent of clocks.
+    parent = api(0, "blocks/2251")
+    child = api(0, "blocks/2252")
+    assert child["proposer_seat"] == 1 and child["proposer"] != addresses[3]
+    gap = child["timestamp"] - parent["timestamp"]
+    print("2252 gap (ms)", gap, "backup seat", child["proposer_seat"], flush=True)
+    roll(3)
+    roll(0)
+    until(lambda s: all(api(i)["height"] >= 2266 for i in IDS))
+    previous = api(0, "blocks/2250")["hash"]
+    for h in range(2251, min(api(i)["height"] for i in IDS) + 1):
+        blocks = [api(i, f"blocks/{h}") for i in IDS]
+        assert len({(b["hash"], b["state_root"]) for b in blocks}) == 1
+        assert blocks[0]["parent_hash"] == previous
+        previous = blocks[0]["hash"]
+    for i in IDS:
+        assert api(i, "status")["chain_id"] == chain
+        assert api(i)["v8_approval"] == status["v8_approval"]
+    print("PASS v8 through", h, "rejoin, restart and matching roots", flush=True)
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run without -O to enable assertions")
@@ -305,11 +354,19 @@ if __name__ == "__main__":
     parser.add_argument("--v6", action="store_true", help="continue through v5 to the empty v6 ledger")
     parser.add_argument("--v7", action="store_true", help="continue to v7 with a synthetic balance")
     parser.add_argument("--lag-v6", action="store_true", help="keep one validator on v6 until v7 finalizes")
+    parser.add_argument("--v8", action="store_true", help="replay the missing proposer at height 2252")
     args = parser.parse_args()
+    if args.v8 and (args.v5 or args.v6 or args.v7 or args.lag_v6):
+        parser.error("--v8 runs its own v3 to v8 sequence")
     if args.lag_v6 and not args.v7:
         parser.error("--lag-v6 requires --v7")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
+        if args.v8:
+            old = build(work / "v7", "03b50ddff1c4a94e43d5bbd315dcda7922da2eb0", epoch=150)
+            new = build(work / "v8", "HEAD", epoch=150)
+            rehearse(work, old, new, None, retry_manifests=work / "v8/crates/qubit-core/src/state")
+            raise SystemExit(0)
         old = build(work / "old", BASE)
         # Pin the reviewed v6 code so one validator really lacks v7.
         prior = "3fde10eae8763f49bf2db16629c9ed8dd6a4b0b1" if args.v7 else "HEAD"

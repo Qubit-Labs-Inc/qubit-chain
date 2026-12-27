@@ -125,6 +125,9 @@ pub struct ConsensusEngine {
     /// The validators of the current height, as votes are read against them.
     /// Replaced at every height, because under staking the set changes by epoch.
     view: ValidatorView,
+    // Build the v8 order only on retries. Even a far-future round costs
+    // at most one permutation per height, independent of the round number.
+    retry_order: std::sync::OnceLock<Vec<ValidatorId>>,
     /// Whether this node holds a seat at the current height. Always true before
     /// staking; afterwards a node that has not been picked into the set follows
     /// the chain without voting or proposing.
@@ -214,6 +217,7 @@ impl ConsensusEngine {
             signing_key,
             validator_set,
             view,
+            retry_order: Default::default(),
             is_member: true,
             outsider: false,
             own_key,
@@ -448,6 +452,7 @@ impl ConsensusEngine {
         } else {
             self.is_member = !self.outsider;
         }
+        self.retry_order.take();
         self.view = view;
     }
 
@@ -466,12 +471,25 @@ impl ConsensusEngine {
     /// Under staking validators propose in proportion to their weight; before
     /// it every validator weighs the same and they simply take turns.
     pub(crate) fn proposer_for(&self, height: u64, round: u32) -> ValidatorId {
-        if self.state.protocol_version_at(height) >= STAKING_VERSION {
-            self.view
-                .weighted_proposer(self.state.chain_id(), height, round)
-        } else {
-            ValidatorSet::proposer_among(self.view.len(), height, round)
+        let version = self.state.protocol_version_at(height);
+        if version < STAKING_VERSION {
+            return ValidatorSet::proposer_among(self.view.len(), height, round);
         }
+        let chain = self.state.chain_id();
+        if version >= qubit_core::state::upgrades::V8 && round != 0 {
+            let build = || self.view.proposer_order(chain, height);
+            let other;
+            let order = if height == self.height {
+                self.retry_order.get_or_init(build)
+            } else {
+                other = build();
+                &other
+            };
+            if !order.is_empty() {
+                return order[round as usize % order.len()];
+            }
+        }
+        self.view.weighted_proposer(chain, height, round)
     }
 
     /// Snapshot for integration-test diagnostics.

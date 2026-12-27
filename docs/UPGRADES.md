@@ -184,3 +184,13 @@ qubit-node wallet remove-liquidity --rpc "$RPC" --key-file "$KEY" --shares 1000 
 Run `python3 scripts/rehearse-v4.py --v7` with full Git history on Linux. It builds disposable v3, v6 and v7 binaries, accelerates epochs and gives one development account a synthetic balance in both v6-capable builds. The default run updates all four validators before v7. Each restarted validator must propose a new block that a peer also finalizes before the next restart. The run checks continuity of finalized blocks, both swap directions, withdrawal, fees, restart and agreement on state roots.
 
 Add `--lag-v6` to keep one validator on v6 across the boundary. It must stop at the v6 parent, then catch up after updating. Having quorum allows progress but does not guarantee regular block intervals. Repeated selection of a missing proposer can cause a long pause. Check finalized heights and actual participation before restarting another validator. Never deploy these test builds or use production keys.
+
+## V8 proposer retries
+
+V8 requires a v7 proposal naming the digest of [v8.manifest](../crates/qubit-core/src/state/v8.manifest), followed by the usual two stake checks. No activation height is configured. The first v8 block records the approval in schema 17 and state root format 13. It preserves the existing validator set, accounts, assets and pool. Older snapshots and blocks retain their original formats and proposer rules.
+
+At each height, the original stake-weighted draw selects the first proposer. For the next draw, set the previous winner's selection weight to zero in a temporary copy. Use the existing proposer hash with the zero-based draw index as its round argument and reduce the draw modulo the remaining power. Repeat until every positive-power seat appears once. Round r uses entry r modulo the order length. Votes always carry their original weight.
+
+Nodes derive the same order even if they disagree about connectivity, restart, or jump ahead several rounds. The order is cached only for the current height. Normal round-zero proposals avoid building it. A retry builds at most 256 entries. Quorum, locks, round timeouts and timeout growth are unchanged.
+
+Run `python3 scripts/rehearse-v4.py --v8` with full Git history on Linux. The local fixture uses 150-block epochs to put the upgrade at 2251. One validator stops at 2250. At 2252 the old draw selected its seat in three consecutive rounds. V8 must use seat 1 for the first retry. The rehearsal measures the timestamp gap, upgrades the lagging node, restarts another and compares the finalized chain and roots. Local timings do not predict a public network deadline. Multiple offline seats, slow messages and loss of quorum can still delay finality.

@@ -125,3 +125,7 @@ V5-capable nodes also return `v5_approval` with the same fields as `v4_approval`
 - `GET /v1/pool` returns 404 before activation. After activation, `native`, `secondary` and `total_shares` are decimal base-unit strings. The share total includes the permanent lock.
 - After activation, account responses include `pool_shares` as a decimal string.
 - Block transactions of type `add_liquidity`, `remove_liquidity` and `swap` expose the signed request under `pool`. Deposit fields are `max_native`, `max_secondary` and `min_shares`. Withdrawal fields are `shares`, `min_native` and `min_secondary`. Swap fields are `input` (native or secondary), `amount`, `min_out` and numeric `deadline`. Limits describe what the signer authorized. Actual settlement depends on reserves at execution.
+
+### V8 upgrade receipt
+
+`GET /v1/upgrades` includes `v8_approval` with the same fields as the v7 approval. It remains null until the first v8 block finalizes.

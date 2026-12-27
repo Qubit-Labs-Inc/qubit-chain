@@ -320,3 +320,69 @@ fn pool_wire_is_canonical_and_every_limit_is_signed() {
         assert!(TxBody::decode(&bytes).is_err());
     }
 }
+
+#[test]
+fn v8_requires_the_exact_release_and_preserves_funded_pool_state() {
+    let mut sm = parent(upgrades::v7_release());
+    sm.migrate_for_block(101).unwrap();
+    sm.apply_transaction(&sign(&sm, 0, deposit(10_000)), sm.tx_context(101))
+        .unwrap();
+    let release = upgrades::v8_release();
+    let proposal = submit(
+        &mut sm,
+        0,
+        102,
+        TxBody::ProposeUpgrade {
+            version: 8,
+            release,
+            first: 121,
+        },
+    )
+    .unwrap();
+    for i in 0..3 {
+        submit(&mut sm, i, 103, TxBody::UpgradeReady { proposal }).unwrap();
+    }
+    sm.settle_staking(110, 7).unwrap();
+    sm = restart(&sm, 110);
+    sm.settle_staking(120, 7).unwrap();
+    let mut replay = restart(&sm, 120);
+    let mut wrong = sm.clone();
+    wrong.upgrades.proposals.get_mut(&proposal).unwrap().release = [42; 32];
+    assert!(!wrong.supports_height(121));
+    let before = wrong.export_snapshot();
+    assert_eq!(
+        wrong.migrate_for_block(121),
+        Err(CoreError::UpgradeRequired {
+            height: 121,
+            version: 8
+        })
+    );
+    assert_eq!(wrong.export_snapshot(), before);
+    let mut expected = sm.export_snapshot();
+    expected.upgrades.proposals.clear();
+    expected.upgrades.votes.clear();
+    expected.upgrades.scheduled = None;
+    expected.upgrades.v8 = Some(upgrades::Approval {
+        proposal,
+        first: 121,
+        release,
+    });
+    assert!(sm.supports_height(121));
+    sm.migrate_for_block(121).unwrap();
+    assert_eq!(sm.export_snapshot(), expected);
+    replay.migrate_for_block(121).unwrap();
+    assert_eq!(restart(&replay, 121).state_root(), sm.state_root());
+    let swap = sign(
+        &sm,
+        0,
+        Action::Swap {
+            input: Input::Native,
+            amount: 100,
+            min_out: 90,
+            deadline: 122,
+        },
+    );
+    sm.apply_transaction(&swap, sm.tx_context(122)).unwrap();
+    sm.settle_staking(130, 8).unwrap();
+    assert_eq!(restart(&sm, 130).upgrades.v8, expected.upgrades.v8);
+}
