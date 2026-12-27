@@ -99,7 +99,7 @@ A failed request returns `{"error": "<reason>"}` with code 400 (bad request), 40
 
 ### Upgrade readiness
 
-`GET /v1/upgrades` returns the finalized `height`, `next_version`, `upgrade_required`, `proposal_target`, `total_power`, `required_power`, `scheduled` and `proposals`. Voting power is a decimal string in base units. The threshold uses the active set for the next block. The chain rechecks the incoming set at the boundary.
+`GET /v1/upgrades` returns the finalized `height`, `v3_activation` (the first v3 height configured in this build for this chain, otherwise null), `next_version`, `upgrade_required`, `proposal_target`, `total_power`, `required_power`, `scheduled` and `proposals`. Voting power is a decimal string in base units. The threshold uses the active set for the next block. The chain rechecks the incoming set at the boundary.
 
 The target is null before v3 and while a winner is pending. Each proposal has an `id`, `proposer`, `version`, `release` digest, `first` height, `ready_power` and an array of validator addresses in `ready_validators`. The scheduled ID is provisional until the final boundary check. An unsupported next version sets `upgrade_required` to true.
 
