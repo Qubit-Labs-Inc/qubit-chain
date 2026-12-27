@@ -303,9 +303,10 @@ fn submit(
         TxBody::ProposeUpgrade { .. }
             | TxBody::UpgradeReady { .. }
             | TxBody::WithdrawReadiness { .. }
-    ) && info.protocol_version != qubit_core::state::upgrades::GOVERNANCE_VERSION
+    ) && !(qubit_core::state::upgrades::GOVERNANCE_VERSION..=qubit_core::state::upgrades::V4)
+        .contains(&info.protocol_version)
     {
-        return Err("upgrade transactions require protocol v3".into());
+        return Err("upgrade transactions require protocol v3 or v4".into());
     }
     (body.fee_cap, body.tip) = flags.fees(&info)?;
     let sig = signer.dsa.sign(&body.signing_bytes(&chain_id));

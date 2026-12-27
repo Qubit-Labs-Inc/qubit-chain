@@ -3,7 +3,7 @@
 //! in snapshots records the transition only once that block has executed.
 use super::{CoreError, ProtocolSchedule, StateMachine, STAKING_VERSION};
 
-use super::upgrades::GOVERNANCE_VERSION as LIVE_VERSION;
+use super::upgrades::{v4_release, Approval, Upgrades, GOVERNANCE_VERSION as LIVE_VERSION, V4};
 const TESTNET_ID: [u8; 32] = [
     0xaf, 0x0b, 0x09, 0xbe, 0xeb, 0xb1, 0x56, 0x7b, 0xc3, 0x3b, 0xc6, 0x88, 0x0b, 0x0d, 0xbb, 0x0f,
     0x8a, 0x59, 0x50, 0xc0, 0x63, 0xe7, 0x30, 0x3d, 0x51, 0xe6, 0x8d, 0xdd, 0xa0, 0x8d, 0x2f, 0xdc,
@@ -37,11 +37,35 @@ impl StateMachine {
     pub fn supports_height(&self, height: u64) -> bool {
         if let Some(first) = self.live_activation() {
             if height >= first {
-                return self.valid_activation(first)
-                    && self.protocol_version_at(height) == LIVE_VERSION;
+                if !self.valid_activation(first) {
+                    return false;
+                }
+                return match self.protocol_version_at(height) {
+                    LIVE_VERSION => true,
+                    V4 => self.upgrades.v4.as_ref().map_or_else(
+                        || self.pending_v4(height).is_some(),
+                        |a| a.release == v4_release() && height >= a.first,
+                    ),
+                    _ => false,
+                };
             }
         }
         self.protocol.is_supported_at(height)
+    }
+
+    // A version number alone cannot distinguish competing releases.
+    fn pending_v4(&self, height: u64) -> Option<Approval> {
+        let proposal = self.upgrades.scheduled?;
+        let p = self.upgrades.proposals.get(&proposal)?;
+        (p.version == V4
+            && p.first == height
+            && p.release == v4_release()
+            && self.protocol.activations().last() == Some(&(height, V4)))
+        .then_some(Approval {
+            proposal,
+            release: p.release,
+            first: height,
+        })
     }
 
     fn valid_activation(&self, first: u64) -> bool {
@@ -58,29 +82,40 @@ impl StateMachine {
             return Ok(());
         };
         let entries = self.protocol.activations();
-        let valid = if finalized < first {
-            entries == [(0, STAKING_VERSION)]
-        } else {
-            let bootstrap = [(0, STAKING_VERSION), (first, LIVE_VERSION)];
-            match self.upgrades.scheduled {
-                Some(id) => {
-                    let p = self
-                        .upgrades
-                        .proposals
-                        .get(&id)
-                        .ok_or(CoreError::InvalidEncoding)?;
-                    if p.first == finalized.checked_add(1).ok_or(CoreError::Overflow)? {
-                        entries.len() == 3
-                            && entries.starts_with(&bootstrap)
-                            && entries[2] == (p.first, p.version)
-                    } else {
-                        p.first > finalized && entries == bootstrap
-                    }
-                }
-                None => entries == bootstrap,
+        let mut expected = vec![(0, STAKING_VERSION)];
+        if finalized >= first {
+            expected.push((first, LIVE_VERSION));
+        } else if self.upgrades != Upgrades::default() {
+            return Err(CoreError::InvalidEncoding);
+        }
+        if let Some(a) = &self.upgrades.v4 {
+            if a.first <= first
+                || a.first > finalized
+                || !self.valid_activation(a.first)
+                || a.release != v4_release()
+            {
+                return Err(CoreError::InvalidEncoding);
             }
-        };
-        if !self.valid_activation(first) || !valid {
+            expected.push((a.first, V4));
+        }
+        if let Some(id) = self.upgrades.scheduled {
+            let p = self
+                .upgrades
+                .proposals
+                .get(&id)
+                .ok_or(CoreError::InvalidEncoding)?;
+            if p.first <= finalized
+                || !self.valid_activation(p.first)
+                || p.version != expected.last().unwrap().1 + 1
+            {
+                return Err(CoreError::InvalidEncoding);
+            }
+            // An unsupported release is still a valid finalized parent.
+            if p.first == finalized + 1 {
+                expected.push((p.first, p.version));
+            }
+        }
+        if !self.valid_activation(first) || entries != expected {
             return Err(CoreError::InvalidEncoding);
         }
         Ok(())
@@ -97,6 +132,15 @@ impl StateMachine {
             self.protocol =
                 ProtocolSchedule::new(vec![(0, STAKING_VERSION), (first, LIVE_VERSION)])
                     .map_err(|_| CoreError::InvalidEncoding)?;
+        } else if self.protocol_version_at(height) == V4 && self.upgrades.v4.is_none() {
+            let approval = self.pending_v4(height).ok_or(CoreError::UpgradeRequired {
+                height,
+                version: V4,
+            })?;
+            self.upgrades = Upgrades {
+                v4: Some(approval),
+                ..Upgrades::default()
+            };
         }
         Ok(())
     }

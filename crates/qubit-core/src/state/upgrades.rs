@@ -10,6 +10,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use CoreError::InvalidUpgrade;
 
 pub const GOVERNANCE_VERSION: u32 = 3;
+pub const V4: u32 = 4;
+
+/// The same protocol manifest is embedded across operating systems.
+pub fn v4_release() -> [u8; 32] {
+    qubit_crypto::hash256(include_bytes!("v4.manifest"))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Approval {
+    pub proposal: Id,
+    pub release: Id,
+    pub first: u64,
+}
+
 type Id = [u8; 32];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +36,7 @@ pub struct UpgradeProposal {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Upgrades {
+    pub v4: Option<Approval>,
     pub proposals: BTreeMap<Id, UpgradeProposal>,
     pub votes: BTreeMap<Address, Id>,
     /// The sole candidate that survived the first tally.
@@ -49,10 +64,15 @@ impl StateMachine {
         signed: &SignedTransaction,
         ctx: TxContext,
     ) -> Result<(), CoreError> {
-        if ctx.protocol_version != GOVERNANCE_VERSION
-            || self.protocol_version_at(ctx.height) != GOVERNANCE_VERSION
+        if !(GOVERNANCE_VERSION..=V4).contains(&ctx.protocol_version)
+            || self.protocol_version_at(ctx.height) != ctx.protocol_version
         {
-            return Err(InvalidUpgrade("requires protocol v3"));
+            return Err(InvalidUpgrade("requires protocol v3 or v4"));
+        }
+        // The mempool can still contain a v3 withdrawal when selecting
+        // transactions for the first v4 block. Its round has already closed.
+        if ctx.protocol_version == V4 && self.upgrades.v4.is_none() {
+            return Err(InvalidUpgrade("previous upgrade round ended"));
         }
         let key = &signed.tx.sender;
         let sender = Address::from_public_key(key);
@@ -71,7 +91,7 @@ impl StateMachine {
                 release,
                 first,
             } => {
-                if *version != GOVERNANCE_VERSION + 1
+                if *version != ctx.protocol_version + 1
                     || *release == [0; 32]
                     || self.upgrade_target(ctx.height) != Some(*first)
                     || *first == u64::MAX
@@ -165,7 +185,10 @@ impl StateMachine {
                 .then_some(id)
         });
         let Some(id) = winner else {
-            self.upgrades = Upgrades::default();
+            self.upgrades = Upgrades {
+                v4: self.upgrades.v4.take(),
+                ..Upgrades::default()
+            };
             return Ok(());
         };
         let p = self
@@ -209,7 +232,14 @@ impl Encode for Upgrades {
             address.0.encode(out);
             id.encode(out);
         }
-        u8::from(self.scheduled.is_some()).encode(out);
+        // Preserve v3 bytes, including the last block before activation.
+        let flags = u8::from(self.scheduled.is_some()) | (u8::from(self.v4.is_some()) << 1);
+        flags.encode(out);
+        if let Some(a) = &self.v4 {
+            a.proposal.encode(out);
+            a.release.encode(out);
+            a.first.encode(out);
+        }
     }
 }
 
@@ -241,7 +271,6 @@ impl Decode for Upgrades {
                 .last_key_value()
                 .is_some_and(|(last, _)| *last >= id)
                 || !authors.insert(p.proposer)
-                || p.version != GOVERNANCE_VERSION + 1
                 || p.release == [0; 32]
                 || p.first <= 1
                 || p.first == u64::MAX
@@ -266,10 +295,27 @@ impl Decode for Upgrades {
             }
             u.votes.insert(address, id);
         }
-        match take!(u8) {
-            0 => {}
-            1 if proposals == 1 => u.scheduled = u.proposals.keys().next().copied(),
-            _ => return Err(CoreError::InvalidEncoding),
+        let flags = take!(u8);
+        if flags > 3 || (flags & 1 != 0 && proposals != 1) {
+            return Err(CoreError::InvalidEncoding);
+        }
+        if flags & 1 != 0 {
+            u.scheduled = u.proposals.keys().next().copied();
+        }
+        if flags & 2 != 0 {
+            let a = Approval {
+                proposal: take!(Id),
+                release: take!(Id),
+                first: take!(u64),
+            };
+            if a.release != v4_release() || a.first <= 1 || a.first == u64::MAX {
+                return Err(CoreError::InvalidEncoding);
+            }
+            u.v4 = Some(a);
+        }
+        let target = if u.v4.is_some() { V4 + 1 } else { V4 };
+        if u.proposals.values().any(|p| p.version != target) {
+            return Err(CoreError::InvalidEncoding);
         }
         Ok((u, off))
     }
