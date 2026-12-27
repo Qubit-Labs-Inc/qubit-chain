@@ -255,7 +255,7 @@ impl Api {
             ])
         };
         let accepting = (qubit_core::state::upgrades::GOVERNANCE_VERSION
-            ..=qubit_core::state::upgrades::V5)
+            ..=qubit_core::state::upgrades::V6)
             .contains(&version)
             && u.scheduled.is_none();
         object([
@@ -263,6 +263,7 @@ impl Api {
             ("next_version", u64::from(version).into()),
             ("v3_activation", state.live_activation().into()),
             ("v4_approval", u.v4.as_ref().map(approval).into()),
+            ("v6_approval", u.v6.as_ref().map(approval).into()),
             ("v5_approval", u.v5.as_ref().map(approval).into()),
             ("upgrade_required", (!state.supports_height(next)).into()),
             (
@@ -324,11 +325,23 @@ impl Api {
             .account(&address)
             .cloned()
             .unwrap_or_default();
-        Ok(object([
+        let fields = [
             ("address", Json::hex(&address.0)),
             ("balance", Json::amount(account.balance)),
             ("nonce", account.nonce.into()),
-        ]))
+        ];
+        // Keep account responses identical across a rolling upgrade.
+        if let Some(value) = engine.state().asset_balance(1, address) {
+            let [owner, native, nonce] = fields;
+            Ok(object([
+                owner,
+                native,
+                nonce,
+                ("asset_balances", object([("1", Json::amount(value))])),
+            ]))
+        } else {
+            Ok(object(fields))
+        }
     }
 }
 
@@ -358,6 +371,9 @@ fn id_json(key: &ValidatorKey) -> Json {
 fn transaction_json(signed: &SignedTransaction) -> Json {
     let tx = &signed.tx;
     let (kind, to, amount) = match &tx.body {
+        TxBody::AssetTransfer {
+            recipient, value, ..
+        } => ("asset_transfer", Some(recipient), Some(*value)),
         TxBody::Transfer { recipient, value } => ("transfer", Some(recipient), Some(*value)),
         TxBody::Bond { amount, .. } => ("bond", None, Some(*amount)),
         TxBody::BeginUnbond { amount } => ("unbond", None, Some(*amount)),
@@ -388,6 +404,13 @@ fn transaction_json(signed: &SignedTransaction) -> Json {
             },
         ),
         ("type", kind.into()),
+        (
+            "asset_id",
+            match &tx.body {
+                TxBody::AssetTransfer { asset_id, .. } => u64::from(*asset_id).into(),
+                _ => Json::null(),
+            },
+        ),
         (
             "name",
             match &tx.body {

@@ -56,7 +56,9 @@ fn restart(sm: &StateMachine, h: u64) -> StateMachine {
     let snap = ChainSnapshot::new(h, [1; 32], sm.export_snapshot(), vec![], vec![]);
     assert_eq!(
         snap.schema_version,
-        if sm.upgrades.v5.is_some() {
+        if sm.upgrades.v6.is_some() {
+            15
+        } else if sm.upgrades.v5.is_some() {
             14
         } else if sm.upgrades.v4.is_some() {
             13
@@ -367,4 +369,169 @@ fn names_are_bounded_and_canonical() {
         assert!(ValidatorName::decode(&bytes).is_err());
     }
     assert!(ValidatorName::decode(&[3, 0xff, 0, 1]).is_err());
+}
+
+fn asset_parent(release: [u8; 32]) -> StateMachine {
+    let (mut sm, _) = approved();
+    sm.migrate_for_block(41).unwrap();
+    for (version, release, first) in [(5, upgrades::v5_release(), 61), (6, release, 81)] {
+        let proposal = submit(
+            &mut sm,
+            0,
+            first - 19,
+            TxBody::ProposeUpgrade {
+                version,
+                release,
+                first,
+            },
+        )
+        .unwrap();
+        for id in 0..3 {
+            submit(&mut sm, id, first - 18, TxBody::UpgradeReady { proposal }).unwrap();
+        }
+        sm.settle_staking(first - 11, version - 1).unwrap();
+        sm = restart(&sm, first - 11);
+        sm.settle_staking(first - 1, version - 1).unwrap();
+        sm = restart(&sm, first - 1);
+        if version == 5 {
+            sm.migrate_for_block(first).unwrap();
+            sm.metadata.record_time(1_800_000_000_000).unwrap();
+        }
+    }
+    sm
+}
+
+#[test]
+fn v6_migrates_once_and_preserves_prior_state_and_receipts() {
+    let mut sm = asset_parent(upgrades::v6_release());
+    let mut replay = restart(&sm, 80);
+    let mut expected = sm.export_snapshot();
+    let before = sm.state_root();
+    let proposal = sm.upgrades.scheduled.unwrap();
+    assert!(sm.supports_height(81));
+    assert_eq!(sm.asset_supply(1), None);
+    let transfer = TxBody::AssetTransfer {
+        asset_id: 1,
+        recipient: Address([7; 32]),
+        value: 1,
+    };
+    for h in [80, 81] {
+        assert_eq!(
+            submit(&mut sm, 0, h, transfer.clone()),
+            Err(CoreError::InvalidAssetTransfer)
+        );
+        assert_eq!(sm.export_snapshot(), expected);
+    }
+    let mut invalid = expected.clone();
+    invalid.assets.mint(Address([4; 32]), 1).unwrap();
+    assert!(StateMachine::from_snapshot(sm.validator_set.clone(), invalid).is_err());
+    expected.upgrades = Upgrades {
+        v4: sm.upgrades.v4.clone(),
+        v5: sm.upgrades.v5.clone(),
+        v6: Some(upgrades::Approval {
+            proposal,
+            first: 81,
+            release: upgrades::v6_release(),
+        }),
+        ..Default::default()
+    };
+    sm.migrate_for_block(81).unwrap();
+    replay.migrate_for_block(81).unwrap();
+    assert_eq!(sm.export_snapshot(), expected);
+    assert_ne!(before, sm.state_root());
+    assert_eq!(restart(&sm, 81).state_root(), replay.state_root());
+    assert_eq!(sm.asset_supply(1), Some(0));
+    assert_eq!(sm.asset_supply(0), None);
+    assert!(sm.migrate_for_block(81).is_err());
+    sm.settle_staking(90, 6).unwrap();
+    assert_eq!(restart(&sm, 90).upgrades.v6, expected.upgrades.v6);
+}
+
+#[test]
+fn v6_wrong_release_halts_before_mutating_the_parent() {
+    let mut sm = asset_parent([42; 32]);
+    let parent = sm.export_snapshot();
+    assert!(!sm.supports_height(81));
+    assert_eq!(
+        sm.migrate_for_block(81),
+        Err(CoreError::UpgradeRequired {
+            height: 81,
+            version: 6
+        })
+    );
+    assert_eq!(sm.export_snapshot(), parent);
+}
+
+#[test]
+fn v6_signed_transfers_charge_native_fees_and_reject_replay_atomically() {
+    let mut sm = asset_parent(upgrades::v6_release());
+    sm.migrate_for_block(81).unwrap();
+    let kp = crate::genesis::dev_keypair(0);
+    let sender = Address::from_public_key(&kp.public.0);
+    let recipient = Address([7; 32]);
+    let proposer = Address([8; 32]);
+    let mut ctx = sm.tx_context(82);
+    ctx.proposer = Some(proposer);
+    sm.base_fee = 3;
+    let original = sm.account(&sender).unwrap().clone();
+    let chain = *sm.chain_id();
+    let sign = |asset_id, value| {
+        let tx = Transaction {
+            sender: kp.public.0,
+            nonce: original.nonce,
+            fee_cap: 5,
+            tip: 2,
+            body: TxBody::AssetTransfer {
+                asset_id,
+                recipient,
+                value,
+            },
+        };
+        let signature = kp.sign(&tx.signing_bytes(&chain)).0;
+        SignedTransaction { tx, signature }
+    };
+    let signed = sign(1, 25);
+    assert!(!signed.verify(&[2; 32]));
+    let mut changed = signed.clone();
+    changed.tx.body = TxBody::AssetTransfer {
+        asset_id: 2,
+        recipient,
+        value: 25,
+    };
+    assert!(!changed.verify(&chain));
+    let empty = sm.state_root();
+    assert!(sm.apply_transaction(&signed, ctx).is_err());
+    // Only test state is funded. No transaction can issue an asset.
+    sm.assets.mint(sender, 40).unwrap();
+    assert_ne!(sm.state_root(), empty);
+    let mut same_supply = sm.clone();
+    same_supply.assets.mint(sender, 1).unwrap();
+    same_supply.assets.burn(sender, 1).unwrap();
+    assert_ne!(sm.state_root(), same_supply.state_root());
+    let mut redistributed = sm.clone();
+    redistributed.assets.transfer(sender, recipient, 1).unwrap();
+    assert_ne!(sm.state_root(), redistributed.state_root());
+    let before = sm.export_snapshot();
+    for bad in [sign(0, 1), sign(2, 1), sign(1, 0), sign(1, 41), changed] {
+        assert!(sm.apply_transaction(&bad, ctx).is_err());
+        assert_eq!(sm.export_snapshot(), before);
+    }
+    let mut replay = restart(&sm, 81);
+    for node in [&mut sm, &mut replay] {
+        node.apply_transaction(&signed, ctx).unwrap();
+        let after = node.export_snapshot();
+        assert!(matches!(
+            node.apply_transaction(&signed, ctx),
+            Err(CoreError::InvalidNonce { .. })
+        ));
+        assert_eq!(after, node.export_snapshot());
+        assert_eq!(node.asset_supply(1), Some(40));
+        assert_eq!(node.asset_balance(1, sender), Some(15));
+        assert_eq!(node.asset_balance(1, recipient), Some(25));
+        assert_eq!(node.account(&sender).unwrap().balance, original.balance - 5);
+        assert_eq!(node.account(&sender).unwrap().nonce, original.nonce + 1);
+        assert_eq!(node.account(&proposer).unwrap().balance, 2);
+        assert!(node.account(&recipient).is_none());
+    }
+    assert_eq!(restart(&sm, 82).state_root(), replay.state_root());
 }

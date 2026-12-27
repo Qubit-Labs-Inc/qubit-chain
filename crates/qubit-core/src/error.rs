@@ -2,6 +2,7 @@
 pub enum CoreError {
     InvalidTimestamp,
     InvalidValidatorName,
+    InvalidAssetTransfer,
     InvalidEncoding,
     InvalidUpgrade(&'static str),
     /// The node's pending-transaction pool turned the transaction away (full,
