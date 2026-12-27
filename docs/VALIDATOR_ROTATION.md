@@ -34,3 +34,11 @@ The 8,572-byte proof contains the format and suite bytes, incoming key, authorit
 The provisional body uses tag 32, an eight-byte little-endian effective height and the fixed proof. The authority signs the transaction including nonce, fee cap and tip. Only the next settled epoch can switch signers. The closing block still uses the old assignment. An incoming key cannot be a registry key or an earlier replacement.
 
 Run `cargo test --locked --release -p qubit-core --lib view_tests::rotation`. Live admission remains disabled. The preview checks the supplied pre-transaction state without consuming fees or a nonce.
+
+## Persistence and accountability rehearsal
+
+The candidate root commits the existing state root and every scheduled assignment, including pending changes. Records are sorted by original authority and effective height. The history length determines the next generation. A separate redb record stores the base state and history together. On reopen, supply the expected candidate root independently. Restore rejects mismatched roots, duplicate signers, malformed records and noncanonical order.
+
+For double signing, verify the vote pair against the signer assigned to that seat at the offence height. Charge the corresponding registry owner and record the original evidence hash. The same ban and stake burn rules apply on both sides of the boundary. The existing active-set retention window still applies.
+
+Run `cargo test --locked --release -p qubit-storage rotation` for the disk restart test. The rehearsal record is isolated from finalized blocks, signing journals and live chain snapshots. Live activation still needs a protocol migration, atomic block settlement, checkpoint integration, bounded history and signer reservation checks when bonding.

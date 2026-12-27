@@ -108,3 +108,32 @@ impl RotationPlan {
         Some(ValidatorView::from_parts(keys, powers))
     }
 }
+
+mod persistence;
+
+impl RotationPlan {
+    /// Return a candidate state so failed evidence never changes the parent.
+    /// The historical seat determines both the signer and the liable stake.
+    pub fn slash(
+        &self,
+        state: &StateMachine,
+        evidence: &crate::EquivocationEvidence,
+        height: u64,
+    ) -> Result<StateMachine, CoreError> {
+        let vote = &evidence.vote_a.vote;
+        if vote.height >= height {
+            return Err(CoreError::InvalidEvidence("unfinished height".into()));
+        }
+        let view = self
+            .view_at(state, vote.height)
+            .ok_or_else(|| CoreError::InvalidEvidence("missing historical set".into()))?;
+        evidence.verify(state.chain_id(), &view)?;
+        let member = state
+            .active_set_at(vote.height)
+            .and_then(|set| set.members.get(vote.validator as usize))
+            .ok_or(CoreError::InvalidValidator { id: vote.validator })?;
+        let mut candidate = state.clone();
+        candidate.penalize_authority(evidence, &member.key)?;
+        Ok(candidate)
+    }
+}

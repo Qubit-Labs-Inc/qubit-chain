@@ -1,12 +1,13 @@
-//! Isolated constant-product pool for a fixed native/secondary pair.
-//! No live version instantiates this pool. Callers must supply authenticated
-//! balances after reserving native transaction fees.
+//! Constant-product pool for the fixed native/secondary pair from v7.
 
 use crate::{Address, Amount};
 use std::collections::BTreeMap;
 
+mod action;
 mod codec;
 mod math;
+pub use action::Action;
+pub(crate) use action::Settlement;
 use math::{geometric_mean, product, ratio, required};
 
 /// Unowned shares can never be withdrawn, even by the first depositor.
@@ -173,7 +174,7 @@ impl Pool {
         Ok(payout)
     }
 
-    /// Prototype with no swap fee. Rounding down the output preserves the
+    /// V7 has no swap fee. Rounding down the output preserves the
     /// product, including when a trade is much smaller than either reserve.
     pub fn quote(&self, input: Input, amount: Amount) -> Result<Amount, PoolError> {
         if self.total == 0 {

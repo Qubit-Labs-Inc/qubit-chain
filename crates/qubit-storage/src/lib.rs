@@ -43,6 +43,7 @@ macro_rules! db_err {
 }
 
 mod history;
+mod rotation;
 use history::{write_state_copy, STATE_TABLE};
 pub use history::{
     HistoryInfo, HistoryPolicy, StateCopy, DEFAULT_KEEP_BLOCKS, STATE_COPIES, STATE_COPY_EVERY,

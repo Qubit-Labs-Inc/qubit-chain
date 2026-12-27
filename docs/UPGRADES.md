@@ -158,3 +158,29 @@ qubit-node wallet send-asset --asset-id 1 --to "$RECIPIENT" --value 25 --rpc "$R
 ```
 
 Run `python3 scripts/rehearse-v4.py --v6` from a committed checkout to exercise all three governed transitions with disposable keys. Run `cargo test --release -p qubit-core v6_` for funded in-memory transfers, replay and migration checks.
+
+## V7 signed liquidity operations
+
+This draft requires a separate proposal under v6, the digest of [v7.manifest](../crates/qubit-core/src/state/v7.manifest) and both readiness checks. No height is configured. V7 initializes an empty pool for native QBT and asset 1. It preserves existing balances, approvals and chain identity. It creates no secondary units, so an unissued secondary asset cannot supply liquidity.
+
+The v6 parent retains root format 11 and snapshot schema 15. Beginning with the activation block, root format 12 and schema 16 encode the pool before the secondary ledger. Native supply includes the native reserve. Secondary balances plus the secondary reserve must equal minted minus burned. Provider shares stay in the pool and cannot be transferred.
+
+Tag 9 selects this fixed pair. The signed action byte and all parameters follow the tag. Amounts use little-endian u128 base units. The nonce and fee rules remain native. The sender must cover the fee before settlement, including withdrawals. Rejection consumes neither funds nor nonce.
+
+| Action | Signed fields in order | Settlement |
+| --- | --- | --- |
+| 0 deposit | Maximum native, maximum secondary, minimum shares | Takes only the required proportional amounts, rounded up. Initial shares are the floor of the geometric mean, with 1,000 permanently locked. |
+| 1 withdraw | Share count, minimum native, minimum secondary | Burns the signer's shares and rounds both payouts down. |
+| 2 swap | Input byte (0 native, 1 secondary), input amount, minimum output, inclusive u64 deadline height | Output rounds down. The reserve product cannot decrease. This draft charges zero swap fee. |
+
+The wallet requires explicit bounds. Examples for a funded development chain follow. Use a current block height to derive the deadline.
+
+```sh
+qubit-node wallet add-liquidity --rpc "$RPC" --key-file "$KEY" --max-native 100000 --max-secondary 100000 --min-shares 99000
+qubit-node wallet swap --rpc "$RPC" --key-file "$KEY" --input native --amount 10000 --min-out 9090 --deadline "$HEIGHT"
+qubit-node wallet remove-liquidity --rpc "$RPC" --key-file "$KEY" --shares 1000 --min-native 1000 --min-secondary 900
+```
+
+Run `python3 scripts/rehearse-v4.py --v7` with full Git history on Linux. It builds disposable v3, v6 and v7 binaries, accelerates epochs and gives one development account a synthetic balance in both v6-capable builds. The default run updates all four validators before v7. Each restarted validator must propose a new block that a peer also finalizes before the next restart. The run checks continuity of finalized blocks, both swap directions, withdrawal, fees, restart and agreement on state roots.
+
+Add `--lag-v6` to keep one validator on v6 across the boundary. It must stop at the v6 parent, then catch up after updating. Having quorum allows progress but does not guarantee regular block intervals. Repeated selection of a missing proposer can cause a long pause. Check finalized heights and actual participation before restarting another validator. Never deploy these test builds or use production keys.

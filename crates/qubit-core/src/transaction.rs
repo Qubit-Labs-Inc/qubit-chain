@@ -20,6 +20,7 @@ const TAG_WITHDRAW: u8 = 6;
 const TAG_NAME: u8 = 7;
 const TAG_ROTATE: u8 = 32;
 const TAG_ASSET_TRANSFER: u8 = 8;
+const TAG_POOL: u8 = 9;
 
 /// What a transaction does. The kind is part of the signed bytes, so a
 /// signature for one kind can never be replayed as another.
@@ -29,6 +30,7 @@ pub enum TxBody {
         first: u64,
         proof: Box<RotationProof>,
     },
+    Pool(crate::pool::Action),
     AssetTransfer {
         asset_id: u32,
         recipient: Address,
@@ -85,6 +87,10 @@ impl TxBody {
 impl Encode for TxBody {
     fn encode(&self, out: &mut Vec<u8>) {
         match self {
+            Self::Pool(op) => {
+                TAG_POOL.encode(out);
+                op.encode(out);
+            }
             TxBody::Transfer { recipient, value } => {
                 TAG_TRANSFER.encode(out);
                 recipient.0.encode(out);
@@ -145,6 +151,11 @@ impl Decode for TxBody {
     fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
         let (tag, mut off) = u8::decode(buf)?;
         let body = match tag {
+            TAG_POOL => {
+                let (op, n) = crate::pool::Action::decode(&buf[off..])?;
+                off += n;
+                Self::Pool(op)
+            }
             TAG_TRANSFER => {
                 let (recipient, n) = <[u8; 32]>::decode(&buf[off..])?;
                 off += n;
@@ -257,8 +268,7 @@ impl Transaction {
         }
     }
 
-    /// Coins this transaction takes out of the sender's balance. Transfers and
-    /// bonds move coins; unbonding and unjailing do not touch the balance.
+    /// Fixed native debit. Pool settlement computes its variable debit after fees.
     pub fn debit(&self) -> Amount {
         match &self.body {
             TxBody::Transfer { value, .. } => *value,
@@ -267,6 +277,7 @@ impl Transaction {
             | TxBody::Unjail
             | TxBody::ProposeUpgrade { .. }
             | TxBody::UpgradeReady { .. }
+            | TxBody::Pool(_)
             | TxBody::AssetTransfer { .. }
             | TxBody::RotateSigner { .. }
             | TxBody::SetValidatorName { .. }
