@@ -181,4 +181,6 @@ qubit-node wallet swap --rpc "$RPC" --key-file "$KEY" --input native --amount 10
 qubit-node wallet remove-liquidity --rpc "$RPC" --key-file "$KEY" --shares 1000 --min-native 1000 --min-secondary 900
 ```
 
-Run `python3 scripts/rehearse-v4.py --v7` with full Git history on Linux. It builds disposable v3, v6 and v7 binaries, accelerates epochs and gives one development account a synthetic balance in both v6-capable builds. It checks a lagging validator, continuity of finalized blocks, both swap directions, withdrawal, fees, restart and agreement on state roots. Never deploy these test builds or use production keys.
+Run `python3 scripts/rehearse-v4.py --v7` with full Git history on Linux. It builds disposable v3, v6 and v7 binaries, accelerates epochs and gives one development account a synthetic balance in both v6-capable builds. The default run updates all four validators before v7. Each restarted validator must propose a new block that a peer also finalizes before the next restart. The run checks continuity of finalized blocks, both swap directions, withdrawal, fees, restart and agreement on state roots.
+
+Add `--lag-v6` to keep one validator on v6 across the boundary. It must stop at the v6 parent, then catch up after updating. Having quorum allows progress but does not guarantee regular block intervals. Repeated selection of a missing proposer can cause a long pause. Check finalized heights and actual participation before restarting another validator. Never deploy these test builds or use production keys.

@@ -54,7 +54,7 @@ def api(i=0, path="upgrades"):
         return json.load(response)
 
 
-def rehearse(work, old, new, digest, v5_digest=None, v6_digest=None, pool_release=None):
+def rehearse(work, old, new, digest, v5_digest=None, v6_digest=None, pool_release=None, lag_v6=False):
     nodes = {}
 
     def start(i, binary):
@@ -70,8 +70,8 @@ def rehearse(work, old, new, digest, v5_digest=None, v6_digest=None, pool_releas
         return sp.check_output([new, "wallet", *args, "--rpc", "127.0.0.1:34000"],
                                cwd=work, text=True, timeout=15).strip()
 
-    def until(condition):
-        deadline = time.monotonic() + 120
+    def until(condition, timeout=120):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             assert all(n.poll() is None for n in nodes.values()), "validator exited"
             try:
@@ -89,7 +89,25 @@ def rehearse(work, old, new, digest, v5_digest=None, v6_digest=None, pool_releas
         nodes[i].wait(timeout=10)
         start(i, new)
         until(lambda s: api(i)["height"] >= max(height + 3, s["height"] - 2))
-        print("Restarted", i, "from", height, "to", api(i)["height"], flush=True)
+        # Catch-up alone can reflect blocks finalized during the restart.
+        # Require a fresh proposal from this validator finalized by a peer.
+        peer = (i + 1) % len(IDS)
+        checked = max(api(i)["height"], api(peer)["height"])
+
+        def participated(_):
+            nonlocal checked
+            common = min(api(i)["height"], api(peer)["height"])
+            while checked < common:
+                path = f"blocks/{checked + 1}"
+                block = api(peer, path)
+                if block["proposer"] == addresses[i]:
+                    assert api(i, path)["hash"] == block["hash"]
+                    return True
+                checked += 1
+            return False
+
+        until(participated)
+        print("Restarted", i, "from", height, "and proposed at", checked + 1, flush=True)
 
     try:
         for i in IDS:
@@ -208,7 +226,7 @@ def rehearse(work, old, new, digest, v5_digest=None, v6_digest=None, pool_releas
 
         if pool_release:
             new, v7_digest = pool_release
-            for i in range(3):
+            for i in (range(3) if lag_v6 else IDS):
                 roll(i)
             target = api()["proposal_target"]
             proposal = wallet("propose-upgrade", "--dev-validator", "0", "--version", "7",
@@ -216,11 +234,14 @@ def rehearse(work, old, new, digest, v5_digest=None, v6_digest=None, pool_releas
             until(lambda s: s["proposals"] and s["proposals"][0]["id"] == proposal)
             for i in range(3):
                 wallet("ready", "--dev-validator", str(i), "--proposal", proposal)
-            until(lambda s: s["height"] >= target + 4)
-            until(lambda s: api(3)["height"] == target - 1 and api(3)["upgrade_required"])
-            assert api(3, f"blocks/{target-1}")["hash"] == api(0, f"blocks/{target-1}")["hash"]
-            print("v6 stopped before", target, "and the other three continued", flush=True)
-            roll(3)
+            # A lagging validator may be drawn several times in a row.
+            until(lambda s: s["height"] >= target + 4, timeout=300 if lag_v6 else 120)
+            if lag_v6:
+                until(lambda s: api(3)["height"] == target - 1 and api(3)["upgrade_required"])
+                assert api(3, f"blocks/{target-1}")["hash"] == api(0, f"blocks/{target-1}")["hash"]
+                print("v6 stopped before", target, "and the other three continued", flush=True)
+                roll(3)
+            until(lambda s: all(api(i)["height"] >= target + 4 for i in IDS))
             expected = dict(first=target, release=v7_digest, proposal=proposal)
             for i in IDS:
                 assert api(i)["v7_approval"] == expected
@@ -283,7 +304,10 @@ if __name__ == "__main__":
     parser.add_argument("--v5", action="store_true", help="continue into v5 and test names and time")
     parser.add_argument("--v6", action="store_true", help="continue through v5 to the empty v6 ledger")
     parser.add_argument("--v7", action="store_true", help="continue to v7 with a synthetic balance")
+    parser.add_argument("--lag-v6", action="store_true", help="keep one validator on v6 until v7 finalizes")
     args = parser.parse_args()
+    if args.lag_v6 and not args.v7:
+        parser.error("--lag-v6 requires --v7")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         old = build(work / "old", BASE)
@@ -300,4 +324,4 @@ if __name__ == "__main__":
         digest = hashlib.sha3_256(v5.read_bytes()).hexdigest() if args.v5 or args.v6 or args.v7 else None
         v6 = manifest.with_name("v6.manifest")
         assets = hashlib.sha3_256(v6.read_bytes()).hexdigest() if args.v6 or args.v7 else None
-        rehearse(work, old, new, hashlib.sha3_256(manifest.read_bytes()).hexdigest(), digest, assets, pool_release)
+        rehearse(work, old, new, hashlib.sha3_256(manifest.read_bytes()).hexdigest(), digest, assets, pool_release, args.lag_v6)
