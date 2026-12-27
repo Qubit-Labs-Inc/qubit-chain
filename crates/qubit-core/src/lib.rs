@@ -16,6 +16,7 @@ pub mod genesis;
 pub mod genesis_spec;
 pub mod keyfile;
 pub mod minting;
+pub mod pool;
 pub mod protocol;
 pub mod registry;
 pub mod rotation;
