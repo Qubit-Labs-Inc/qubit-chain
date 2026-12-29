@@ -94,3 +94,58 @@ supported predecessor, renewing expired entries as necessary. Do not sign
 older code under a new sequence. Maintain accurate clocks. Release sequence
 numbers are independent of on-chain protocol versions. No release host is
 privileged in consensus.
+
+## Bootstrap signature and download channel
+
+Keep the private key off the web host, CI, repository and validators. This key
+authorizes code on subscribed machines. On a trusted Windows signing PC with
+Rust installed, build the reviewed revision once and run in PowerShell:
+
+    cargo build --locked --release -p qubit-crypto --bin qubit-release
+    .\deploy\update\New-ReleaseKey.ps1 -Tool .\target\release\qubit-release.exe
+
+The helper creates a new restricted directory under LOCALAPPDATA. It refuses
+an existing directory. The raw 32-byte release.seed is **unencrypted**. Use an
+encrypted disk and keep a separate encrypted offline backup. Only release.pub
+and its SHA-256 fingerprint are public. Pin that fingerprint through an
+independent trusted announcement. Do not use a validator or founder key.
+
+Check that the reviewed node inside the bootstrap archive is the exact binary
+you intend to distribute. Use the offline tool to sign the archive and its
+positive integer release sequence. For the first release choose 1. Never reuse
+a sequence for a different release. Distribute the expected sequence separately
+so a mirror cannot replay an old bootstrap. Example with absolute paths:
+
+    qubit-release sign-bundle /offline/release.seed /export/bootstrap.sig /build/node.tar.gz 1
+
+Operators must verify the key fingerprint, then run a verifier built from a
+trusted checkout **before extracting or running anything from the download**:
+
+    qubit-release verify-bundle /trusted/release.pub bootstrap.sig qubit-testnet-1-linux-x86_64.tar.gz 1
+
+Abort on nonzero exit. Pass that same verified sequence to setup.sh. Neither a
+verifier inside the unverified archive nor a public key from the same channel
+alone establishes trust.
+
+On the publishing machine, use the trusted public key and a new directory:
+
+    python3 deploy/update/channel.py stage --tool /path/to/qubit-release \
+      --public /trusted/release.pub --archive /build/node.tar.gz \
+      --signature /export/bootstrap.sig --sequence 1 --out /export/public
+
+For later releases, increment the sequence and include `--feed /export/channel`
+from publish.py. Include all still-supported predecessor entries. Stage verifies
+the bootstrap signature and each transition, then exports only named artifacts.
+Deploy **only the contents of the new public directory** atomically to a dedicated
+HTTPS static origin. It includes a 404 page and no-store headers for Pages.
+Do not use a redirect, SPA fallback, authentication page or HTML transformations.
+No cloud API token is needed by validators. Check the preview, then the final
+origin, against the verified files. Replace the example URL with the actual one.
+
+    python3 deploy/update/channel.py probe --out /export/public --url https://updates.example.org
+
+The probe compares every served release byte and requires an unknown signed
+entry to return 404. The static host cannot authorize code. It can withhold it.
+The service checks that the installed executable matches the signed predecessor
+and will skip incompatible or expired updates. Key compromise requires pausing
+subscribers and separately authenticating a replacement key.

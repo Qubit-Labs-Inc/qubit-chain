@@ -9,6 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+import channel
 import updater as u
 from publish import publish
 
@@ -55,6 +56,41 @@ class UpdateTest(unittest.TestCase):
             return dict(upgrade_required=False, scheduled=self.scheduled,
                         total_power=str(sum(self.power)), required_power=str(sum(self.power)*2//3+1))
         return dict(signer_seats=self.signers)
+
+    def stage(self, sequence=2):
+        root = self.root
+        channel.build(root / "qubit-release", root / "release.pub", root / "candidate",
+                      root / "bootstrap.sig", sequence, self.out, root / "public")
+
+    def sign(self):
+        subprocess.run([self.root / "qubit-release", "sign-bundle", self.root / "private",
+                        self.root / "bootstrap.sig", self.root / "candidate", "2"], check=True)
+
+    def test_static_export_whitelists_only_signed_artifacts(self):
+        self.sign()
+        (self.out / "release.seed").write_bytes(b"never publish")
+        self.stage()
+        public = self.root / "public"
+        self.assertEqual({p.name for p in public.iterdir()}, {
+            channel.ARCHIVE, "release.pub", "bootstrap.sig", "sequence.txt", "404.html",
+            "_headers", self.env.name, u.digest(b"new")})
+        self.assertEqual((public / self.env.name).read_bytes(), self.env.read_bytes())
+
+    def test_reject_archive_or_sequence_change(self):
+        self.sign()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.stage(3)
+        (self.root / "candidate").write_bytes(b"changed")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.stage()
+        self.assertFalse((self.root / "public").exists())
+
+    def test_invalid_feed_never_becomes_public(self):
+        self.sign()
+        (self.out / u.digest(b"new")).write_bytes(b"bad")
+        with self.assertRaisesRegex(ValueError, "artifact mismatch"):
+            self.stage()
+        self.assertFalse((self.root / "public").exists())
 
     def test_install(self):
         u.update("qubit.service")

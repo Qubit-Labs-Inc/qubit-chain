@@ -1,5 +1,4 @@
 """Opt-in Linux testnet updates. Invoke via the supplied systemd timer."""
-import fcntl
 import hashlib
 import http.client
 import json
@@ -45,21 +44,21 @@ def get(conn, path, limit, optional=False):
         conn.close()
 
 
-def fetch(name, limit, optional=False):
-    url = urlsplit((CONFIG / "channel").read_text().strip())
+def fetch(name, limit, optional=False, *, channel=None):
+    url = urlsplit(channel if channel is not None else (CONFIG / "channel").read_text().strip())
     require(url.scheme == "https" and url.hostname and not
             (url.username or url.password or url.query or url.fragment), "invalid HTTPS channel")
     conn = http.client.HTTPSConnection(url.hostname, url.port, timeout=15)
     return get(conn, url.path.rstrip("/") + "/" + name, limit, optional)
 
 
-def verify(envelope, old, sequence):
+def verify(envelope, old, sequence, *, tool=None, public=None):
     require(SIG < len(envelope) <= SIG + 8192, "invalid envelope")
     raw = envelope[SIG:]
-    with tempfile.NamedTemporaryFile() as sig:
-        sig.write(envelope[:SIG])
-        sig.flush()
-        subprocess.run([ROOT / "qubit-release", "verify", CONFIG / "release.pub", sig.name],
+    with tempfile.TemporaryDirectory() as tmp:
+        sig = Path(tmp) / "signature"
+        sig.write_bytes(envelope[:SIG])
+        subprocess.run([tool or ROOT / "qubit-release", "verify", public or CONFIG / "release.pub", sig],
                        input=raw, check=True, timeout=10)
     m = json.loads(raw)
     require(m["format"] == "qubit-update/1" and m["target"] == TARGET
@@ -204,6 +203,7 @@ def update(unit):
 
 
 if __name__ == "__main__":
+    import fcntl  # Only the Linux service takes a lock. Offline publishing is portable.
     require(platform.machine() == "x86_64", "unsupported architecture")
     with (BIN / "update.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
