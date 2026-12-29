@@ -23,13 +23,16 @@ jobs:
           rustc -Vv
           lscpu
           cargo build --release --locked -p qubit-storage --example state_scaling
-          /usr/bin/time -v target/release/examples/state_scaling 15 > samples.csv
+          /usr/bin/time -v target/release/examples/state_scaling 15 1000 10000 100000 1000000 > samples.csv
           python3 - <<'PY'
           import csv, itertools, statistics
           with open('samples.csv') as f:
               for key, group in itertools.groupby(csv.DictReader(f), lambda r: (r['rows'], r['tx'])):
                   data = list(group)
                   assert len(data) == 15
+                  for row in data:
+                      row['combined_ns'] = sum(int(row[k]) for k in
+                          ('preview_ns', 'apply_ns', 'export_ns', 'commit_ns'))
                   print(key, data[0]['snapshot_bytes'], {
                       k.replace("_ns", "_ms"): round(statistics.median(int(row[k]) for row in data)/1e6, 3)
                       for k in data[0] if k.endswith('_ns')

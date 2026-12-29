@@ -1,8 +1,9 @@
 //! Offline native-account baseline. See docs/STATE_SCALING.md.
 use qubit_core::{
     dev_accounts, dev_keypair, genesis_with_accounts, validator_keypair, vote_signing_bytes,
-    Address, Block, BlockHeader, ChainSnapshot, Encode, SignedTransaction, SignedVote, StateMachine,
-    Transaction, ValidatorBitmap, ValidatorId, ValidatorSetKeys, Vote, VoteType, VALIDATOR_COUNT,
+    Address, Block, BlockHeader, ChainSnapshot, Encode, SignedTransaction, SignedVote,
+    StateMachine, Transaction, ValidatorBitmap, ValidatorId, ValidatorSetKeys, Vote, VoteType,
+    VALIDATOR_COUNT,
 };
 use qubit_storage::ChainStore;
 use std::hint::black_box;

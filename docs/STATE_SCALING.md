@@ -35,3 +35,7 @@ mempool load, node scheduling and later protocol features. CI medians are a
 smoke check. Repeat longer runs on representative operator hardware before
 choosing optimizations. Test new recipients, larger transaction batches and
 epoch transitions separately before inferring production capacity.
+
+The path-filtered CI job adds a one-million-row case and reports the median
+of each per-block sum as combined_ms. It uploads raw CSV as state-scaling.
+The combined time excludes signing, consensus, network and diagnostic probes.
