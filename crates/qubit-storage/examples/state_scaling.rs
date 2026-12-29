@@ -1,47 +1,18 @@
 //! Offline native-account baseline. See docs/STATE_SCALING.md.
+mod support;
 use qubit_core::{
-    dev_accounts, dev_keypair, genesis_with_accounts, validator_keypair, vote_signing_bytes,
-    Address, Block, BlockHeader, ChainSnapshot, Encode, SignedTransaction, SignedVote,
-    StateMachine, Transaction, ValidatorBitmap, ValidatorId, ValidatorSetKeys, Vote, VoteType,
-    VALIDATOR_COUNT,
+    dev_accounts, dev_keypair, genesis_with_accounts, Address, Block, BlockHeader, Encode,
+    SignedTransaction, StateMachine, Transaction, ValidatorBitmap, ValidatorSetKeys,
 };
 use qubit_storage::ChainStore;
 use std::hint::black_box;
 use std::time::Instant;
+use support::{certify, snapshot};
 
 fn timed<T>(work: impl FnOnce() -> T) -> (T, u128) {
     let start = Instant::now();
     let value = black_box(work());
     (value, start.elapsed().as_nanos())
-}
-
-fn snapshot(state: &StateMachine, block: &Block) -> ChainSnapshot {
-    ChainSnapshot::new(
-        block.header.height,
-        block.hash(),
-        state.export_snapshot(),
-        vec![],
-        vec![],
-    )
-}
-
-fn certify(block: &mut Block, chain: &[u8; 32]) {
-    let block_hash = block.proposal_hash();
-    block.commit_participants = ValidatorBitmap::empty(VALIDATOR_COUNT);
-    for i in 0..VALIDATOR_COUNT {
-        let validator = i as ValidatorId;
-        let vote = Vote {
-            vote_type: VoteType::Precommit,
-            height: block.header.height,
-            round: 0,
-            block_hash,
-            validator,
-        };
-        let key = validator_keypair(validator);
-        let signature = key.sign(&vote_signing_bytes(chain, &vote)).0;
-        block.commit_precommits.push(SignedVote { vote, signature });
-        block.commit_participants.set(i);
-    }
 }
 
 fn run(rows: usize, transfers: u64, samples: u64) {

@@ -353,7 +353,7 @@ fn live_upgrade_is_atomic_and_replays_across_the_epoch() {
             assert_eq!(sm.export_snapshot(), before);
         }
         certify(&sm, &mut block, &signers);
-        sm.apply_block(&block).unwrap();
+        sm.audit_block(&block);
         if height == 21 {
             let mut expected = before.clone();
             expected.protocol = ProtocolSchedule::new(vec![(0, 2), (21, 3)]).unwrap();

@@ -20,6 +20,13 @@ use crate::validator::{
 };
 use crate::validator_set::ValidatorSetKeys;
 
+#[cfg(any(test, feature = "test-account-changes"))]
+mod journal;
+#[cfg(any(test, feature = "test-account-changes"))]
+use journal::Accounts;
+#[cfg(not(any(test, feature = "test-account-changes")))]
+type Accounts = BTreeMap<Address, Account>;
+
 mod assets;
 mod epoch;
 pub mod metadata;
@@ -107,7 +114,7 @@ pub struct StateMachine {
     pool: crate::pool::Pool,
     assets: assets::Secondary,
     metadata: metadata::Metadata,
-    accounts: BTreeMap<Address, Account>,
+    accounts: Accounts,
     /// Bonded stake per validator, indexed by id.
     validator_bonds: Vec<Amount>,
     applied_evidence_hashes: HashSet<[u8; 32]>,
@@ -149,7 +156,7 @@ impl StateMachine {
             assets: Default::default(),
             metadata: Default::default(),
             validator_set,
-            accounts: BTreeMap::new(),
+            accounts: Accounts::default(),
             validator_bonds: vec![0; count],
             applied_evidence_hashes: HashSet::new(),
             consecutive_absent_blocks: vec![0; count],
@@ -1554,7 +1561,7 @@ impl StateMachine {
             .iter()
             .try_fold(0 as Amount, |acc, b| acc.checked_add(*b))
             .ok_or(CoreError::InvalidEncoding)?;
-        let mut accounts = BTreeMap::new();
+        let mut accounts = Accounts::default();
         for (addr, acct) in snapshot.accounts {
             accounts.insert(addr, acct);
         }

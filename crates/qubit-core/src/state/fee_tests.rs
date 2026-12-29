@@ -61,8 +61,11 @@ fn the_base_fee_is_burned_and_the_tip_goes_to_the_proposer() {
     let proposer = Address([9u8; 32]);
     let (before, supply) = (balance(&sm, &sender), sm.total_supply().unwrap());
 
-    sm.apply_transaction(&pays(&kp, 0, 1_000, 150, 30), ctx(V2, Some(proposer)))
-        .unwrap();
+    let keys = sm.audit_changes(|s| {
+        s.apply_transaction(&pays(&kp, 0, 1_000, 150, 30), ctx(V2, Some(proposer)))
+            .unwrap()
+    });
+    assert_eq!(keys.len(), 3);
 
     assert_eq!(balance(&sm, &sender), before - 1_000 - BASE - 30);
     assert_eq!(balance(&sm, &proposer), 30);

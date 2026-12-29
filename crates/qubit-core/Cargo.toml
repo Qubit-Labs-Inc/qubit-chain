@@ -7,3 +7,7 @@ description = "Core types, account model, transactions, and state machine for qu
 
 [dependencies]
 qubit-crypto.workspace = true
+
+[features]
+# Offline differential replay only. Never enabled by the validator.
+test-account-changes = []

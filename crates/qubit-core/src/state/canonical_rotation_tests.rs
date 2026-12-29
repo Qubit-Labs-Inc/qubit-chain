@@ -97,7 +97,7 @@ fn rotation_finalizes_once_and_recovers_from_checkpoint() {
             ));
             assert_eq!(sm.export_snapshot(), before);
         }
-        sm.apply_block(&b).unwrap();
+        sm.audit_block(&b);
         assert_eq!(sm.account(&addr).unwrap().nonce, nonce + 1);
         assert_eq!(sm.account(&addr).unwrap().balance, 98);
         assert!(sm
