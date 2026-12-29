@@ -305,6 +305,7 @@ mod tests {
         ValidatorSetKeys::dev_derived().write(&vset_file).unwrap();
 
         let mode = KeyMode::File {
+            require_existing: true,
             key_file,
             validator_set: vset_file,
             genesis: None,
@@ -339,6 +340,7 @@ mod tests {
         ValidatorSetKeys::new(dsa, kem).write(&vset_file).unwrap();
 
         let mode = KeyMode::File {
+            require_existing: true,
             key_file,
             validator_set: vset_file,
             genesis: None,
@@ -430,6 +432,7 @@ mod tests {
         std::fs::write(&genesis_file, text).unwrap();
 
         let mode = KeyMode::File {
+            require_existing: true,
             key_file,
             validator_set: set_file,
             genesis: Some(genesis_file),
