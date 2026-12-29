@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - crates/qubit-storage/examples/state_scaling.rs
+      - crates/qubit-core/src/state/stage.rs
+      - crates/qubit-core/src/state/journal.rs
       - .github/workflows/state-scaling.yml
   workflow_dispatch:
 
@@ -38,7 +40,16 @@ jobs:
                       for k in data[0] if k.endswith('_ns')
                   }, 'median ms in column order')
           PY
+      - name: Check signed replay and recovery at one million accounts
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p qubit-storage --test address_writes -- \
+            --ignored --exact replay::million_account_signed_replay --nocapture 2>&1 | tee signed.log
+          grep -q '1 passed' signed.log
       - uses: actions/upload-artifact@v4
         with:
           name: state-scaling
-          path: samples.csv
+          path: |
+            samples.csv
+            signed.log

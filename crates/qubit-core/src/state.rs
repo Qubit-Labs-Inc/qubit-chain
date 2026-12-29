@@ -20,12 +20,9 @@ use crate::validator::{
 };
 use crate::validator_set::ValidatorSetKeys;
 
-#[cfg(any(test, feature = "test-account-changes"))]
 mod journal;
-#[cfg(any(test, feature = "test-account-changes"))]
+mod stage;
 use journal::Accounts;
-#[cfg(not(any(test, feature = "test-account-changes")))]
-type Accounts = BTreeMap<Address, Account>;
 
 mod assets;
 mod epoch;
@@ -366,33 +363,13 @@ impl StateMachine {
     /// proposal: downtime accounting uses `last_commit_precommits`, which the
     /// proposer chose and which is verified here like on any other path.
     pub fn preview_state_root_after_proposal(&self, block: &Block) -> Result<[u8; 32], CoreError> {
-        let mut sim = self.clone();
-        let mut preview = block.clone();
-        preview.commit_participants = ValidatorBitmap::default();
-        preview.commit_precommits = Vec::new();
-        sim.apply_block_contents(&preview, false)?;
-        Ok(sim.state_root())
+        self.clone().preview_contents(block)
     }
 
-    /// Apply a finalized block, or change nothing.
-    ///
-    /// The block is applied to a copy and the copy replaces the live state only
-    /// once every check has passed, including the state root. Applying in
-    /// place left earlier transfers and slashes behind whenever a later step,
-    /// or the final root comparison, failed, so a rejected block could still
-    /// change balances and make this node disagree with every other node.
+    /// Apply a finalized block, or change nothing. Rejected account writes
+    /// roll back and all other staged fields are discarded.
     pub fn apply_block(&mut self, block: &Block) -> Result<(), CoreError> {
-        let mut staged = self.clone();
-        staged.apply_block_contents(block, true)?;
-        let got = staged.state_root();
-        if block.header.state_root != got {
-            return Err(CoreError::InvalidStateRoot {
-                expected: block.header.state_root,
-                got,
-            });
-        }
-        *self = staged;
-        Ok(())
+        self.execute(block, false).map(|_| ())
     }
 
     fn apply_block_contents(&mut self, block: &Block, verify_cert: bool) -> Result<(), CoreError> {
@@ -1335,13 +1312,29 @@ impl StateMachine {
             hash.encode(&mut buf);
         }
 
-        let mut entries: Vec<_> = self.accounts.iter().collect();
-        entries.sort_by_key(|(id, _)| id.0);
-        (entries.len() as u32).encode(&mut buf);
-        for (id, acct) in entries {
+        #[cfg(test)]
+        let start = buf.len();
+        // Address derives Ord on its sole [u8; 32] field. BTreeMap iteration
+        // already gives the canonical byte order used by snapshots.
+        (self.accounts.len() as u32).encode(&mut buf);
+        for (id, acct) in self.accounts.iter() {
             id.0.encode(&mut buf);
             acct.balance.encode(&mut buf);
             acct.nonce.encode(&mut buf);
+        }
+        // Check the previous wire order in every core fixture, including upgrades.
+        #[cfg(test)]
+        {
+            let mut sorted: Vec<_> = self.accounts.iter().collect();
+            sorted.sort_by_key(|(id, _)| id.0);
+            let mut expected = Vec::new();
+            (sorted.len() as u32).encode(&mut expected);
+            for (id, acct) in sorted {
+                id.0.encode(&mut expected);
+                acct.balance.encode(&mut expected);
+                acct.nonce.encode(&mut expected);
+            }
+            assert!(buf[start..] == expected);
         }
         hash256(&buf)
     }
@@ -1467,12 +1460,11 @@ impl StateMachine {
     /// for downtime accounting). Persisting them directly lets a restarted node
     /// resume without re-applying its entire local history.
     pub fn export_snapshot(&self) -> StateSnapshot {
-        let mut accounts: Vec<(Address, Account)> = self
+        let accounts: Vec<(Address, Account)> = self
             .accounts
             .iter()
             .map(|(a, acc)| (*a, acc.clone()))
             .collect();
-        accounts.sort_by_key(|(a, _)| a.0);
         let mut applied_evidence_hashes: Vec<[u8; 32]> =
             self.applied_evidence_hashes.iter().copied().collect();
         applied_evidence_hashes.sort();
@@ -2141,6 +2133,39 @@ mod tests {
             sm.apply_block(&block),
             Err(CoreError::TooManyTransactions { .. })
         ));
+    }
+
+    #[test]
+    fn exclusive_preview_matches_copy_and_never_leaks_writes() {
+        let (mut sm, genesis) = dev_genesis();
+        let before = sm.export_snapshot();
+        let sender = dev_keypair(0);
+        let recipient = Address([79; 32]);
+        let good = signed_transfer(&sender, recipient, 5, 0);
+        let second = signed_transfer(&sender, recipient, 7, 1);
+        let mut block = block_with_cert(&sm, &genesis, &[0, 1, 2, 3]);
+        let pool = vec![good.clone(), good.clone(), second.clone()];
+        let (_, txs) = sm.select_proposal_contents(1, &[], &pool);
+        assert_eq!(txs, vec![good.clone(), second]);
+        assert_eq!(sm.export_snapshot(), before);
+        block.transactions = txs;
+        let expected = sm.preview_state_root_after_proposal(&block).unwrap();
+        assert_eq!(sm.preview_proposal(&block), Ok(expected));
+        assert_eq!(sm.export_snapshot(), before);
+        block.transactions.push(good);
+        assert_eq!(
+            sm.preview_proposal(&block),
+            Err(CoreError::InvalidNonce {
+                expected: 2,
+                got: 0
+            })
+        );
+        assert_eq!(sm.export_snapshot(), before);
+        block.transactions.pop();
+        block.header.state_root = expected;
+        (block.commit_participants, block.commit_precommits) = commit_cert(&block, &[0, 1, 2, 3]);
+        sm.audit_block(&block);
+        assert_eq!(sm.account(&recipient).unwrap().balance, 12);
     }
 
     #[test]

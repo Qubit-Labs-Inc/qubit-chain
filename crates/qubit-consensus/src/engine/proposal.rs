@@ -62,10 +62,7 @@ impl ConsensusEngine {
                 return Vec::new();
             }
         }
-        let expected_root = self
-            .state
-            .preview_state_root_after_proposal(&proposal.block)
-            .ok();
+        let expected_root = self.state.preview_proposal(&proposal.block).ok();
         if expected_root != Some(proposal.block.header.state_root) {
             return Vec::new();
         }

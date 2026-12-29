@@ -210,11 +210,10 @@ impl ConsensusEngine {
     /// Forget queued evidence that a finalized block has applied, and evidence
     /// that can no longer be applied (its key is banned or has no stake left).
     fn drop_applied_evidence(&mut self) {
-        let state = &self.state;
+        let state = &mut self.state;
         let next = self.finalized_height + 1;
         self.pending_evidence.retain(|e| {
-            !state.evidence_applied(&e.evidence_hash())
-                && state.clone().apply_evidence_at(e, next).is_ok()
+            !state.evidence_applied(&e.evidence_hash()) && state.preview_evidence(e, next).is_ok()
         });
     }
 
