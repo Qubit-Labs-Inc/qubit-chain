@@ -45,9 +45,15 @@ if sudo sh setup.sh qubit.service "$channel" release.pub 1; then exit 1; fi
 [[ ! -e /opt/qubit ]]
 # Substitute only disposable trust anchors in this extracted copy.
 sha256sum release.pub >release.sha256
+cp "$root/deploy/update/Sign-Bootstrap.ps1" .
+mv seed release.seed
+archive="$root/target/qubit-testnet-1-linux-x86_64.tar.gz"
+pwsh -NoProfile -File ./Sign-Bootstrap.ps1 -Tool "$work/qubit-release" -Archive "$archive" \
+    -ExpectedHash "$(sha256sum "$archive" | cut -d' ' -f1)" -KeyDirectory "$work" -Out "$work/export"
+(cd export && sha256sum -c SHA256SUMS && test ! -e release.seed)
 sed -i "s/^CHAIN = .*/CHAIN = \"$dev\"/" updater.py
 cp "$root/deploy/update/publish.py" .
-python3 publish.py --tool "$work/qubit-release" --seed seed --prior qubit-node --binary candidate \
+python3 publish.py --tool "$work/qubit-release" --seed release.seed --prior qubit-node --binary candidate \
     --sequence 2 --expires "$(($(date +%s)+1800))" --out feed
 openssl req -x509 -newkey rsa:2048 -nodes -keyout tls.key -out tls.crt -days 1 \
     -subj /CN=localhost -addext 'subjectAltName=IP:127.0.0.1' 2>/dev/null
@@ -68,6 +74,12 @@ sudo sed -i 's|/usr/local/bin/qubit-old|/opt/qubit/bin/qubit-node|' /etc/systemd
 sudo systemctl daemon-reload
 sudo systemctl restart qubit
 pid=$(systemctl show --value -p MainPID qubit)
+if [[ ${1:-} == failure ]]; then
+    # Fail only the next restart, after the updater writes the pending receipt.
+    sudo mkdir /etc/systemd/system/qubit.service.d
+    printf '[Service]\nExecStartPre=/bin/false\n' | sudo tee /etc/systemd/system/qubit.service.d/fail.conf
+    sudo systemctl daemon-reload
+fi
 sudo touch /etc/qubit-update/enabled
 sudo systemctl start qubit-update.timer
 systemctl is-active qubit-update.timer
@@ -75,11 +87,34 @@ systemctl is-active qubit-update.timer
 for _ in {1..360}; do
     if jq -e '.sequence == 2' /opt/qubit/bin/installed.json >/dev/null; then break; fi
     if status | jq -e '(.height >= 12) and (.height % 128 == .local_seat * 32)' >/dev/null; then
-        sudo systemctl start qubit-update
+        sudo systemctl start qubit-update || break
     fi
+    if systemctl is-failed --quiet qubit-update; then break; fi
     sleep 1
 done
 sudo systemctl stop qubit-update.timer
+if [[ ${1:-} == failure ]]; then
+    systemctl is-failed qubit
+    sudo cmp qubit-node /opt/qubit/bin/previous
+    cmp candidate /opt/qubit/bin/qubit-node
+    jq -e '.sequence == 1' /opt/qubit/bin/installed.json
+    sudo jq -e '.sequence == 2' /opt/qubit/bin/pending.json
+    if sudo systemctl start qubit-update; then exit 1; fi
+    sudo journalctl -u qubit-update --no-pager | grep 'unfinished update'
+    # Operator recovery goes forward with the same signing journal.
+    sudo rm /etc/systemd/system/qubit.service.d/fail.conf
+    sudo systemctl daemon-reload
+    sudo systemctl start qubit
+    for _ in {1..90}; do
+        if curl -fsS http://127.0.0.1:11400/healthz | grep 'ok HEALTHY'; then
+            status | jq -e --arg chain "$dev" '.chain_id==$chain and .software_version=="0.3.0"'
+            echo 'PASS restart failure, latched retry and operator restart'
+            exit 0
+        fi
+        sleep 1
+    done
+    exit 1
+fi
 jq -e '.sequence == 2' /opt/qubit/bin/installed.json
 [[ ! -e /opt/qubit/bin/pending.json && $pid != "$(systemctl show --value -p MainPID qubit)" ]]
 sudo cmp qubit-node /opt/qubit/bin/previous

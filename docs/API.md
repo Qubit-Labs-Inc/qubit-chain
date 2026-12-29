@@ -4,7 +4,7 @@ Every node serves a small read-only JSON API over HTTP, for explorers, dashboard
 
 By default it listens on `127.0.0.1` at the RPC port plus 2000, so `http://127.0.0.1:12400` on a normal testnet node. Only programs on that machine can reach it. To offer it to others, put it behind your own web server, or start the node with `--api-addr 0.0.0.0:12400` and open the port. One address may hold 8 connections at a time.
 
-You can run your tool beside any node. All nodes give the same answers for the blocks they still have.
+You can run your tool beside any node. Block data agrees across synced nodes. Software version and local seat describe the responding node.
 
 ## Endpoints
 
@@ -23,6 +23,7 @@ Every block returned is final. There are no reorganizations, so you never need t
 
 ```json
 {
+  "software_version": "0.3.0",
   "chain_id": "af0b09be...",
   "height": 51597,
   "block_hash": "...",

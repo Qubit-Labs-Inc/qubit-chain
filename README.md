@@ -8,6 +8,8 @@ Post-quantum Layer-1 blockchain (Milestone 1).
 
 **Building something?** Every node serves a read-only [JSON API](docs/API.md) for explorers and tools.
 
+See the [release history](CHANGELOG.md) and [opt-in update guide](deploy/update/README.md).
+
 ## Join the testnet
 
 `qubit-testnet-1` is live and open to new nodes. It is a testnet: the coins have no value, it may be reset, and the code has not been externally audited.

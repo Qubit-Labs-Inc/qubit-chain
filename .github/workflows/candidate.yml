@@ -7,6 +7,10 @@ permissions:
   contents: read
 jobs:
   candidate:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [install, failure]
     runs-on: ubuntu-22.04
     timeout-minutes: 35
     steps:
@@ -18,9 +22,11 @@ jobs:
       - run: cargo build --locked --release -p qubit-node -p qubit-crypto
       - run: python3 -m unittest discover -s deploy/update
       - run: sh deploy/update/bundle.sh
-      - run: bash scripts/rehearse-systemd.sh
-      - run: python3 scripts/rehearse-v4.py --bundle
-      - uses: actions/upload-artifact@v4
+      - run: bash scripts/rehearse-systemd.sh ${{ matrix.scenario }}
+      - if: matrix.scenario == 'install'
+        run: python3 scripts/rehearse-v4.py --bundle
+      - if: matrix.scenario == 'install'
+        uses: actions/upload-artifact@v4
         with:
           name: unsigned-testnet-${{ github.sha }}
           path: |
