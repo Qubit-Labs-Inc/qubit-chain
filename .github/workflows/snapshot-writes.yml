@@ -1,0 +1,45 @@
+name: Snapshot writes
+on:
+  pull_request:
+    paths:
+      - crates/qubit-storage/tests/snapshot_writes.rs
+      - .github/workflows/snapshot-writes.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compare writes on one runner
+        run: |
+          rustc -Vv
+          lscpu
+          cargo test --locked --release -p qubit-storage --test snapshot_writes -- --include-ignored --nocapture --test-threads=1 | tee run.log
+          echo 'rows,round,scenario,chunked,size,payload,ns' > samples.csv
+          grep -oE 'sample,[0-9]+,[0-9]+,[a-z]+,[01],[0-9]+,[0-9]+,[0-9]+' run.log | cut -d, -f2- >> samples.csv
+          python3 - <<'PY'
+          import csv, statistics
+          with open('samples.csv') as f:
+              samples = list(csv.DictReader(f))
+          assert len(samples) == 144
+          for n in ['1000','100000','1000000']:
+              for case in ['idle','existing','insert']:
+                  for mode in ['0','1']:
+                      group = [s for s in samples if (s['rows'],s['scenario'],s['chunked']) == (n,case,mode)]
+                      assert len(group) == 8
+                      ms = statistics.median(int(s['ns']) for s in group) / 1e6
+                      payload = statistics.median(int(s['payload']) for s in group)
+                      print('RESULT', n, case, mode, round(ms, 3), payload)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snapshot-writes
+          path: samples.csv
