@@ -25,6 +25,7 @@ mod epoch;
 pub mod metadata;
 mod migration;
 mod restore;
+pub mod rotations;
 mod snapshot;
 pub mod upgrades;
 mod views;
@@ -581,7 +582,17 @@ impl StateMachine {
             }
             Some(_) => {}
         }
-        match self.registry.get(&evidence.signer) {
+        self.penalize_authority(evidence, &evidence.signer)
+    }
+
+    // The caller verifies the signatures and resolves the registry owner at
+    // the offence height. Replay identity always uses the original evidence.
+    fn penalize_authority(
+        &mut self,
+        evidence: &EquivocationEvidence,
+        owner: &crate::ValidatorKey,
+    ) -> Result<(), CoreError> {
+        match self.registry.get(owner) {
             None => {
                 return Err(CoreError::InvalidEvidence(
                     "evidence is against a key with no stake".into(),
@@ -603,8 +614,8 @@ impl StateMachine {
             });
         }
         self.registry
-            .slash(&evidence.signer, self.staking.equivocation_slash_bps)?;
-        self.registry.ban(&evidence.signer)?;
+            .slash(owner, self.staking.equivocation_slash_bps)?;
+        self.registry.ban(owner)?;
         Ok(())
     }
 
@@ -880,11 +891,11 @@ impl StateMachine {
         self.validate_and_plan(signed, ctx).map(|_| ())
     }
 
-    fn validate_and_plan(
+    fn validate_envelope(
         &self,
         signed: &SignedTransaction,
         ctx: TxContext,
-    ) -> Result<Option<crate::pool::Settlement>, CoreError> {
+    ) -> Result<(Address, Amount, Amount), CoreError> {
         if !signed.verify(&self.chain_id) {
             return Err(CoreError::InvalidSignature);
         }
@@ -934,6 +945,15 @@ impl StateMachine {
             return Err(CoreError::Overflow);
         }
 
+        Ok((sender, sender_acct.balance - fee, charge.tip))
+    }
+
+    fn validate_and_plan(
+        &self,
+        signed: &SignedTransaction,
+        ctx: TxContext,
+    ) -> Result<Option<crate::pool::Settlement>, CoreError> {
+        let (sender, spendable, tip) = self.validate_envelope(signed, ctx)?;
         let key = &signed.tx.sender;
         match &signed.tx.body {
             TxBody::Pool(action) => {
@@ -945,7 +965,7 @@ impl StateMachine {
                 }
                 // Reserve the native fee first. A withdrawal cannot fund its own fee.
                 let wallet = crate::pool::Pair {
-                    native: sender_acct.balance - fee,
+                    native: spendable,
                     secondary: self.assets.balance(sender),
                 };
                 let plan = self
@@ -958,7 +978,7 @@ impl StateMachine {
                     } else {
                         self.accounts.get(&proposer).map_or(0, |a| a.balance)
                     };
-                    balance.checked_add(charge.tip).ok_or(CoreError::Overflow)?;
+                    balance.checked_add(tip).ok_or(CoreError::Overflow)?;
                 }
                 return Ok(Some(plan));
             }
@@ -993,13 +1013,15 @@ impl StateMachine {
                 }
                 // Refuse a tip overflow before moving any secondary funds.
                 if let Some(proposer) = ctx.proposer.filter(|p| *p != sender) {
-                    let tip = self.fee_charge(signed, ctx)?.tip;
                     self.accounts
                         .get(&proposer)
                         .map_or(0, |a| a.balance)
                         .checked_add(tip)
                         .ok_or(CoreError::Overflow)?;
                 }
+            }
+            TxBody::RotateSigner { .. } => {
+                return Err(CoreError::InvalidUpgrade("signer rotation is inactive"))
             }
             TxBody::SetValidatorName { name } => self.check_name(key, name, ctx)?,
             TxBody::Unjail => self.registry.check_unjail(key, ctx.height)?,
@@ -1072,6 +1094,9 @@ impl StateMachine {
             TxBody::BeginUnbond { amount } => {
                 let release = self.release_height(ctx.height)?;
                 self.registry.begin_unbond(key, *amount, release)?;
+            }
+            TxBody::RotateSigner { .. } => {
+                return Err(CoreError::InvalidUpgrade("signer rotation is inactive"))
             }
             TxBody::SetValidatorName { name } => {
                 self.metadata.names.insert(sender, name.clone());

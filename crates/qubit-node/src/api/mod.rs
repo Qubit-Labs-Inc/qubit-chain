@@ -429,6 +429,7 @@ fn transaction_json(signed: &SignedTransaction) -> Json {
         TxBody::Bond { amount, .. } => ("bond", None, Some(*amount)),
         TxBody::BeginUnbond { amount } => ("unbond", None, Some(*amount)),
         TxBody::Unjail => ("unjail", None, None),
+        TxBody::RotateSigner { .. } => ("rotate_signer", None, None),
         TxBody::SetValidatorName { .. } => ("set_validator_name", None, None),
         TxBody::ProposeUpgrade { .. } => ("propose_upgrade", None, None),
         TxBody::UpgradeReady { .. } => ("upgrade_ready", None, None),

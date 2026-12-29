@@ -46,6 +46,7 @@ impl RotationContext {
 
 /// Only the proposed key and signatures travel between operators. The
 /// context must be agreed independently, including the target height.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RotationProof {
     pub incoming: DsaPublicKey,
     pub authorization: DsaSignature,
@@ -53,6 +54,7 @@ pub struct RotationProof {
 }
 
 impl RotationProof {
+    pub const LEN: usize = 2 + DSA_PUBKEY_LEN + 2 * DSA_SIG_LEN;
     /// Checks signatures only. The caller still owns scheduling, uniqueness
     /// across validators and consuming the generation exactly once.
     pub fn verify(&self, ctx: &RotationContext) -> Result<(), CoreError> {
@@ -86,8 +88,7 @@ impl RotationProof {
     /// Require exactly one complete proof. Unknown suites need their own
     /// decoder and signing domain before operators can use them.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CoreError> {
-        if bytes.len() != 2 + DSA_PUBKEY_LEN + 2 * DSA_SIG_LEN || bytes[..2] != [VERSION, ML_DSA_65]
-        {
+        if bytes.len() != Self::LEN || bytes[..2] != [VERSION, ML_DSA_65] {
             return Err(CoreError::InvalidEncoding);
         }
         let (key, n) = Decode::decode(&bytes[2..])?;

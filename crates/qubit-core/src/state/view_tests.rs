@@ -381,3 +381,4 @@ fn live_upgrade_is_atomic_and_replays_across_the_epoch() {
         parent = block;
     }
 }
+mod rotation;
