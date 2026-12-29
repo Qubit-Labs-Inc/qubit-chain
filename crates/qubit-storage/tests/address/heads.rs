@@ -1,4 +1,4 @@
-//! Synthetic block IDs only. A Trial owns the only write handle.
+//! Synthetic markers or a pre-certified development chain. A Trial owns the only write handle.
 use super::*;
 use crate::{check, marker};
 use redb::{ReadableTableMetadata, WriteTransaction};
@@ -19,6 +19,7 @@ pub struct Trial {
     cached: bool,
     head: Option<Head>,
     anchor: Head,
+    hashes: Option<Vec<[u8; 32]>>,
 }
 
 impl Trial {
@@ -28,6 +29,22 @@ impl Trial {
             cached,
             head: None,
             anchor: Head(0, marker(0)),
+            hashes: None,
+        }
+    }
+
+    pub fn replay(db: Database, hashes: Vec<[u8; 32]>) -> Self {
+        Self {
+            anchor: Head(0, hashes[0]),
+            hashes: Some(hashes),
+            ..Self::new(db, true)
+        }
+    }
+
+    fn expected(&self, height: u64) -> Option<[u8; 32]> {
+        match &self.hashes {
+            Some(chain) => chain.get(usize::try_from(height).ok()?).copied(),
+            None => Some(marker(height)),
         }
     }
 
@@ -58,7 +75,7 @@ impl Trial {
                 if expected == self.anchor.0 {
                     self.anchor.1
                 } else {
-                    marker(expected)
+                    self.expected(expected).unwrap()
                 }
             );
         }
@@ -206,7 +223,9 @@ impl Trial {
                     Err("conflict")
                 };
             }
-            if prev.0.checked_add(1) != Some(next.0) || parent != prev.1 || next.1 != marker(next.0)
+            if prev.0.checked_add(1) != Some(next.0)
+                || parent != prev.1
+                || Some(next.1) != self.expected(next.0)
             {
                 return Err("extension");
             }

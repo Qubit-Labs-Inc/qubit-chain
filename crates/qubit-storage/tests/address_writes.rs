@@ -1,6 +1,10 @@
-//! Paired storage experiment. No signed blocks or production database paths.
+//! Disposable storage trials and signed development replay. No production paths.
+#[path = "address/replay.rs"]
+mod replay;
 #[path = "address/store.rs"]
 mod store;
+#[path = "../examples/support/mod.rs"]
+mod support;
 use qubit_core::{
     dev_genesis, Account, Address, ChainSnapshot, Encode, StateMachine, ValidatorSetKeys,
 };

@@ -54,7 +54,8 @@ fn a_top_up_just_before_the_boundary_earns_nothing_extra_for_that_epoch() {
     sm.registry
         .bond(&key(1), &[1; KEM_PUBKEY_LEN], STAKE, 1)
         .unwrap();
-    sm.settle_staking(2 * EPOCH, V2).unwrap();
+    let paid = sm.audit_changes(|s| s.settle_staking(2 * EPOCH, V2).unwrap());
+    assert_eq!(paid.len(), 2);
 
     let (one, two) = (balance(&sm, 1), balance(&sm, 2));
     assert!(one > 0 && two > 0, "both were paid");

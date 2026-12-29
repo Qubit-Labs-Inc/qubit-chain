@@ -49,7 +49,10 @@ fn locked_coins_are_part_of_the_supply_and_unlocking_does_not_change_it() {
     let plain = state_with(vec![]).total_supply().unwrap();
     assert_eq!(supply, plain + 1_000, "the grant counts while locked");
 
-    sm.settle_staking(55, V2).unwrap();
+    assert_eq!(
+        sm.audit_changes(|s| s.settle_staking(55, V2).unwrap()),
+        vec![OWNER]
+    );
     assert_eq!(owner_balance(&sm), 500, "half the schedule has run");
     assert_eq!(
         sm.total_supply().unwrap(),

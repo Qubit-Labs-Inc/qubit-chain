@@ -144,3 +144,31 @@ pass that check and persist stale data until a full audit detects it. A
 negative test reproduces this limitation. Before use in a node, derive
 the change list from every actual mutation, validate against independent
 replay and account for rollback, rewards, fees and nonce-only changes.
+
+## Signed development replay
+
+Run `cargo test --locked --release -p qubit-core -p qubit-storage --all-targets`.
+Core unit tests and the storage development dependency enable an instrumented
+native account map. The ordinary node dependency graph uses the original
+BTreeMap. Check with `cargo tree -p qubit-node -e normal,features`.
+
+Each first write records the previous account or its absence. On success,
+the journal returns sorted addresses whose balance, nonce or presence
+changed. Reads do not mark accounts. Rejected blocks discard their staged
+map. The journal never enters a root, block, snapshot or production database.
+
+The replay test certifies four development blocks, compares each result
+with a full before/after map diff and feeds the journal into Delta. It keeps
+a candidate and its change list across a simulated abort, reopens the
+database, retries and checks duplicate handling. Every reopened snapshot
+must match the independently exported bytes and restored state root.
+Separate tests cover invalid roots, repeated nonces, tips, stake releases,
+vesting, rewards, protocol activation and validator rotation.
+
+This is a correctness experiment. It still clones and exports full state,
+uses an expected block hash list and stores no real block bodies or vote
+journal in the prototype. The candidate copy is deliberately separate from
+the committed state. Before changing ChainStore, compare production and
+experimental writes in isolation across restart, checkpoint replacement,
+pruning and process interruption. Do not infer transaction throughput from
+the synthetic storage benchmarks.
