@@ -6,7 +6,7 @@ fn address(i: u8) -> Address {
     Address::from_public_key(&dev_keypair(i).public.0)
 }
 
-fn parent(release: [u8; 32]) -> StateMachine {
+pub(super) fn parent(release: [u8; 32]) -> StateMachine {
     let mut sm = asset_parent(upgrades::v6_release());
     sm.migrate_for_block(81).unwrap();
     sm.assets.mint(address(0), 200_000).unwrap();

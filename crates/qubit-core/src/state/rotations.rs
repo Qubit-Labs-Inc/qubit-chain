@@ -24,13 +24,44 @@ impl RotationPlan {
             .unwrap_or(*key)
     }
 
-    fn reserved(&self, key: &ValidatorKey) -> bool {
+    // A withdrawn authority may still be needed to check the parent certificate.
+    pub(super) fn retire(&mut self, registry: &crate::Registry, sets: &[crate::ActiveSet]) {
+        self.changes.retain(|key, _| {
+            registry.get(key).is_some() || sets.iter().any(|s| s.position_of(key).is_some())
+        });
+        if self.changes.is_empty() {
+            self.chain = None;
+        }
+    }
+    pub(super) fn blocks_bond(&self, key: &ValidatorKey, registry: &crate::Registry) -> bool {
+        self.reserved(key) || (self.changes.contains_key(key) && registry.get(key).is_none())
+    }
+    pub(super) fn reserved(&self, key: &ValidatorKey) -> bool {
         self.changes.values().any(|h| h.values().any(|k| k == key))
     }
 
     /// Preview against pre-transaction state without spending fees or a nonce.
     pub fn schedule(
         &mut self,
+        state: &StateMachine,
+        height: u64,
+        signed: &SignedTransaction,
+    ) -> Result<(), CoreError> {
+        state.validate_envelope(signed, state.tx_context(height))?;
+        self.check_assignment(state, height, signed)?;
+        if let TxBody::RotateSigner { first, proof } = &signed.tx.body {
+            self.record(
+                *state.chain_id(),
+                signed.tx.sender,
+                *first,
+                proof.incoming.0,
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_assignment(
+        &self,
         state: &StateMachine,
         height: u64,
         signed: &SignedTransaction,
@@ -72,7 +103,9 @@ impl RotationPlan {
                 "duplicate rotation or reserved key",
             ));
         }
-        state.validate_envelope(signed, state.tx_context(height))?;
+        if self.full() {
+            return Err(CoreError::InvalidUpgrade("rotation fixture history full"));
+        }
         proof.verify(&RotationContext {
             chain_id: *state.chain_id(),
             authority: DsaPublicKey(*key),
@@ -80,12 +113,18 @@ impl RotationPlan {
             generation: history.map_or(0, |h| h.len() as u64),
             effective_height: *first,
         })?;
-        self.chain = Some(*state.chain_id());
-        self.changes
-            .entry(*key)
-            .or_default()
-            .insert(*first, proof.incoming.0);
         Ok(())
+    }
+
+    pub(super) fn record(
+        &mut self,
+        chain: [u8; 32],
+        owner: ValidatorKey,
+        first: u64,
+        signer: ValidatorKey,
+    ) {
+        self.chain = Some(chain);
+        self.changes.entry(owner).or_default().insert(first, signer);
     }
 
     pub fn view_at(&self, state: &StateMachine, height: u64) -> Option<ValidatorView> {
@@ -120,6 +159,18 @@ impl RotationPlan {
         evidence: &crate::EquivocationEvidence,
         height: u64,
     ) -> Result<StateMachine, CoreError> {
+        let owner = self.evidence_owner(state, evidence, height)?;
+        let mut candidate = state.clone();
+        candidate.penalize_authority(evidence, &owner)?;
+        Ok(candidate)
+    }
+
+    pub(super) fn evidence_owner(
+        &self,
+        state: &StateMachine,
+        evidence: &crate::EquivocationEvidence,
+        height: u64,
+    ) -> Result<ValidatorKey, CoreError> {
         let vote = &evidence.vote_a.vote;
         if vote.height >= height {
             return Err(CoreError::InvalidEvidence("unfinished height".into()));
@@ -132,8 +183,6 @@ impl RotationPlan {
             .active_set_at(vote.height)
             .and_then(|set| set.members.get(vote.validator as usize))
             .ok_or(CoreError::InvalidValidator { id: vote.validator })?;
-        let mut candidate = state.clone();
-        candidate.penalize_authority(evidence, &member.key)?;
-        Ok(candidate)
+        Ok(member.key)
     }
 }

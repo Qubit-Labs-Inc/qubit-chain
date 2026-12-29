@@ -24,6 +24,7 @@ pub struct StateSnapshot {
     /// swap in a different schedule than the one the chain has been following.
     pub protocol: ProtocolSchedule,
     pub upgrades: Upgrades,
+    pub(super) rotations: super::rotations::RotationPlan,
     pub(super) pool: crate::pool::Pool,
     pub(super) assets: super::assets::Secondary,
     pub metadata: super::metadata::Metadata,
@@ -86,6 +87,9 @@ impl Encode for StateSnapshot {
                 if self.upgrades.v6.is_some() {
                     if self.upgrades.v7.is_some() {
                         self.pool.encode(out);
+                        if self.upgrades.v9.is_some() {
+                            self.rotations.encode_canonical(out);
+                        }
                     }
                     self.assets.encode(out);
                 }
@@ -211,6 +215,17 @@ impl Decode for StateSnapshot {
         } else {
             Default::default()
         };
+        let rotations = if upgrades.v9.is_some() {
+            if !super::StateMachine::rotation_fixture(&chain_id) {
+                return Err(CoreError::InvalidEncoding);
+            }
+            let (plan, n) =
+                super::rotations::RotationPlan::decode_canonical(&buf[off..], chain_id)?;
+            off += n;
+            plan
+        } else {
+            Default::default()
+        };
         let assets = if upgrades.v6.is_some() {
             let (assets, n) = super::assets::Secondary::decode_with_reserve(
                 &buf[off..],
@@ -223,6 +238,7 @@ impl Decode for StateSnapshot {
         };
         Ok((
             StateSnapshot {
+                rotations,
                 pool,
                 assets,
                 metadata,
@@ -252,6 +268,7 @@ mod tests {
     fn snapshot_round_trips_through_codec() {
         let snap = StateSnapshot {
             upgrades: Upgrades::default(),
+            rotations: Default::default(),
             pool: Default::default(),
             assets: Default::default(),
             metadata: Default::default(),

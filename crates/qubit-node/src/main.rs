@@ -77,6 +77,16 @@ fn run_node() {
         }
     };
 
+    if let Some(path) = &config.consensus_key_file {
+        let signer = qubit_core::ValidatorKeyMaterial::load(path).unwrap_or_else(|_| {
+            tracing::error!("cannot load staged signer, check file and permissions");
+            std::process::exit(1);
+        });
+        if let Err(reason) = engine.stage_consensus_signer(signer.dsa) {
+            tracing::error!(reason, "invalid staged signer");
+            std::process::exit(1);
+        }
+    }
     store.set_history(config.history);
 
     // Engine ticks are about two seconds, so round up: 6 seconds is 3 ticks, and
@@ -120,8 +130,7 @@ fn run_node() {
         .map(|key| NodeId::from_public_key(&qubit_crypto::DsaPublicKey(*key)))
         .collect();
 
-    // The node key is the validator's consensus key, so peers can verify a
-    // validator's network identity against the validator set alone.
+    // Peer identity stays with the registry key when the vote signer changes.
     let identity = GossipIdentity::new(NodeIdentity::from_seed(material.dsa.seed()));
     let node_id = identity.node_id();
     let gossip = match GossipNode::bind_with_consensus_senders(

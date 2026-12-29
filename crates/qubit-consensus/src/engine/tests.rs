@@ -2676,3 +2676,46 @@ fn the_base_fee_follows_how_full_blocks_are_and_the_burn_leaves_the_supply() {
         "proposers were paid the tips: {tips_paid}"
     );
 }
+
+#[test]
+fn staged_signer_keeps_restored_vote_and_proposal_decisions() {
+    use qubit_core::{ProposalRecord, VoteRecord, VoteSlot};
+    let mut engine = ConsensusEngine::rebuild_from_genesis(0);
+    engine.height = 1;
+    engine.round = 2;
+    let slot = VoteSlot {
+        height: 1,
+        round: 2,
+        vote_type: VoteType::Precommit,
+    };
+    engine.restore_vote_records([VoteRecord {
+        slot,
+        block_hash: [1; 32],
+    }]);
+    engine.restore_proposal_records([ProposalRecord {
+        height: 1,
+        round: 2,
+        block_hash: [2; 32],
+    }]);
+    let authority = engine.own_key;
+    let next = keys::dev_validator_keypair(4);
+    assert!(engine
+        .stage_consensus_signer(keys::dev_validator_keypair(0))
+        .is_err());
+    engine.stage_consensus_signer(next.clone()).unwrap();
+    assert_eq!(engine.signing_key.public.0, authority);
+    assert!(engine
+        .stage_consensus_signer(keys::dev_validator_keypair(5))
+        .is_err());
+    assert!(!engine.select_signer(&keys::dev_validator_keypair(5).public));
+    assert!(engine.select_signer(&next.public));
+    assert_eq!(engine.own_key, authority);
+    assert_eq!(engine.signing_key.public, next.public);
+    assert_eq!(
+        engine.commit_to_vote(VoteType::Precommit, [3; 32]),
+        Some([1; 32])
+    );
+    assert!(!engine.commit_to_proposal([3; 32]));
+    assert!(engine.commit_to_proposal([2; 32]));
+    assert!(!engine.select_signer(&keys::dev_validator_keypair(0).public));
+}

@@ -121,6 +121,7 @@ pub enum ConsensusEvent {
 pub struct ConsensusEngine {
     pub validator: ValidatorId,
     signing_key: DsaKeypair,
+    staged_signer: Option<DsaKeypair>,
     validator_set: ValidatorSetKeys,
     /// The validators of the current height, as votes are read against them.
     /// Replaced at every height, because under staking the set changes by epoch.
@@ -215,6 +216,7 @@ impl ConsensusEngine {
         Self {
             validator,
             signing_key,
+            staged_signer: None,
             validator_set,
             view,
             retry_order: Default::default(),
@@ -414,6 +416,9 @@ impl ConsensusEngine {
     /// seat order. The node layer uses it to tell which connected peer is
     /// which validator.
     pub fn view_keys(&self) -> Vec<[u8; qubit_crypto::DSA_PUBKEY_LEN]> {
+        if let Some(set) = self.state.active_set_at(self.height) {
+            return set.members.iter().map(|member| member.key).collect();
+        }
         use qubit_core::SigningKeys;
         self.view
             .ids()
@@ -431,16 +436,50 @@ impl ConsensusEngine {
         self.is_member
     }
 
+    /// Provision before startup. A local file alone cannot assign a seat.
+    pub fn stage_consensus_signer(&mut self, key: DsaKeypair) -> Result<(), &'static str> {
+        if key.public.0 == self.own_key || self.staged_signer.is_some() {
+            return Err("expected one distinct consensus signer");
+        }
+        self.staged_signer = Some(key);
+        self.refresh_view();
+        Ok(())
+    }
+
+    // Keep the same journal and transport identity across the boundary.
+    // Missing or mismatched material leaves this node following without voting.
+    fn select_signer(&mut self, expected: &qubit_crypto::DsaPublicKey) -> bool {
+        if self.signing_key.public == *expected {
+            return true;
+        }
+        if self
+            .staged_signer
+            .as_ref()
+            .is_some_and(|k| k.public == *expected)
+        {
+            self.signing_key = self.staged_signer.take().expect("matched staged signer");
+            return true;
+        }
+        false
+    }
+
     /// Load the validators of the current height and find this node's seat in
     /// them by its public key. Before staking the configured validator number
     /// is authoritative, as it always was.
     pub(crate) fn refresh_view(&mut self) {
         let view = self.state.view_at(self.height);
         if self.state.protocol_version_at(self.height) >= STAKING_VERSION {
-            match view.position_of(&self.own_key) {
+            use qubit_core::SigningKeys;
+            let seat = match self.state.active_set_at(self.height) {
+                Some(set) => set.position_of(&self.own_key).map(|i| i as ValidatorId),
+                None => view.position_of(&self.own_key),
+            };
+            match seat {
                 Some(id) => {
                     self.validator = id;
-                    self.is_member = true;
+                    self.is_member = view
+                        .signing_key(id)
+                        .is_some_and(|key| self.select_signer(key));
                 }
                 None => self.is_member = false,
             }

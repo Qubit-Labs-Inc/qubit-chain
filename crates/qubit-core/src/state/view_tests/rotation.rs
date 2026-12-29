@@ -5,7 +5,7 @@ use crate::{
     Decode, Transaction,
 };
 
-fn request(
+pub(in crate::state) fn request(
     sm: &StateMachine,
     owner: &DsaKeypair,
     next: &DsaKeypair,
