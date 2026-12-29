@@ -1,7 +1,7 @@
 # Opt-in Qubit testnet updates
 
-Draft for Linux x86-64 GNU, Python 3.10+ and systemd. Qubit is unaudited and
-the testnet may reset. No production signing key or channel ships in this tree.
+Release candidate for Linux x86-64 GNU, Python 3.10+ and systemd. Qubit is unaudited and
+the testnet may reset. The installer pins the public key fingerprint in release.sha256.
 
 One node build follows testnet v3 and contains the v4 through v8 migrations.
 Each version still requires a separate proposal and validator readiness.
@@ -140,12 +140,48 @@ Deploy **only the contents of the new public directory** atomically to a dedicat
 HTTPS static origin. It includes a 404 page and no-store headers for Pages.
 Do not use a redirect, SPA fallback, authentication page or HTML transformations.
 No cloud API token is needed by validators. Check the preview, then the final
-origin, against the verified files. Replace the example URL with the actual one.
+origin, against the verified files.
 
-    python3 deploy/update/channel.py probe --out /export/public --url https://updates.example.org
+    python3 deploy/update/channel.py probe --out /export/public --url https://updates.qubitprotocol.org
 
 The probe compares every served release byte and requires an unknown signed
 entry to return 404. The static host cannot authorize code. It can withhold it.
 The service checks that the installed executable matches the signed predecessor
 and will skip incompatible or expired updates. Key compromise requires pausing
 subscribers and separately authenticating a replacement key.
+
+## First distribution
+
+Version 0.3.0 uses sequence 1 and https://updates.qubitprotocol.org.
+A synced v3 node requires manual bootstrap. There is no automatic predecessor.
+For the existing publisher use the already backed-up key. Never regenerate it.
+Compare the SHA-256 of release.pub against this independently authenticated
+fingerprint before verifying the archive:
+
+    f87b857e8b7d09c7b09a4c87d249c73f565514b0d623d2cb3d91551cb8bb45ba
+
+The signed archive covers release.json and all five protocol manifests.
+After signature verification, extract into an empty directory and run
+`sha256sum -c release.sha256` there with the verified release.pub.
+The initial installer stages the candidate only. Record the original service
+definition and binary checksum before switching executables. Pause on any
+health or signature failure. Never start a second copy with the same key.
+
+For each release update the Cargo workspace version, lockfile, release.json
+and changelog. Use a patch increment for fixes and a minor increment for new
+pre-1.0 features. The software version, anti-replay sequence and protocol
+votes advance independently. After review and promotion, build from the exact
+main commit, compare the artifact with the reviewed contents, sign offline,
+verify and publish the same immutable archive, bootstrap.sig, release.pub and
+SHA256SUMS with release notes on a maintainer-signed vX.Y.Z tag. The Git tag
+signature and ML-DSA archive signature are separate. Never sign the disposable
+rehearsal files. Probe the live channel before asking operators to upgrade.
+
+For the first Windows export, run the following from a trusted checkout on
+the signing PC with a locally built tool. Supply the independently verified
+archive digest. The script refuses a different public key, wrong archive hash
+or existing output directory. It signs and verifies locally without uploading.
+
+    .\deploy\update\Sign-Bootstrap.ps1 -Tool .\target\release\qubit-release.exe -Archive C:\build\node.tar.gz -ExpectedHash REVIEWED_SHA256 -Out C:\export\v0.3.0
+
+Use channel.py stage with the verified archive and signature before deploying.
