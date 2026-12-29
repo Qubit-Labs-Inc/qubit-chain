@@ -52,3 +52,11 @@ The fixture votes through v8 and schedules the candidate rules for block 141. It
 The candidate state root uses format 14 and snapshot schema 18. Both include an ordered list of authority, effective height and signer records after the pool. The fixture caps history at 1,024 records across all validators. A fully withdrawn authority retains its mapping until it leaves both retained validator sets. While reserved, a signer cannot bond independently.
 
 Before proposing a release, decide production retention and key reuse policy, review resource limits, and exercise operator key handoff, signing journals, peer identification and multi-node restart with real binaries. No operator should replace a live key based on the fixture.
+
+## Four-node handoff rehearsal
+
+Run `python3 scripts/rehearse-rotation.py` from a committed checkout on Linux with Rust and Python 3. Leave the four loopback ports in each range starting at 33000, 34000, 35000 and 36000 free. The script builds two disposable copies of HEAD. Only the second copy accepts the fixture upgrade. Neither binary is a release artifact. The fixture wallet has both signing keys solely for this local experiment.
+
+The node loads an optional existing validator key file with `--consensus-key-file`. It will only select that signer when the finalized state assigns it to the original authority’s seat. The original key still identifies the peer, so this implementation still needs the authority online. The staged key file must remain available across restarts. Do not replace the original key, change the data directory, copy the database to a second signer, or erase the journal.
+
+The rehearsal upgrades a lagging validator, compares hashes and roots across the boundary, and restarts the rotating validator twice on its existing data directory. With no matching signer it must follow without a seat. With the matching file it must catch up and then propose and sign a fresh block observed by a peer. The journal test separately verifies that switching keys preserves earlier vote and proposal decisions. Production activation remains disabled.

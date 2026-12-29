@@ -82,6 +82,7 @@ pub struct NodeConfig {
     /// Read-only JSON API for explorers and tools.
     pub api: SocketAddr,
     pub key_mode: KeyMode,
+    pub consensus_key_file: Option<PathBuf>,
     pub network: NetworkOptions,
     /// This node is not a genesis validator. It follows the chain and takes a
     /// seat only if the registry gives it one.
@@ -114,6 +115,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
     let mut api: Option<SocketAddr> = None;
     let mut dev_keys = false;
     let mut dev_validators = qubit_core::VALIDATOR_COUNT;
+    let mut consensus_key_file = None;
     let mut key_file: Option<PathBuf> = None;
     let mut validator_set: Option<PathBuf> = None;
     let mut genesis: Option<PathBuf> = None;
@@ -235,6 +237,13 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
                     return Err("--dev-validators must be between 4 and 16".into());
                 }
             }
+            "--consensus-key-file" => {
+                i += 1;
+                let path = args.get(i).ok_or("missing --consensus-key-file value")?;
+                if consensus_key_file.replace(PathBuf::from(path)).is_some() {
+                    return Err("duplicate --consensus-key-file".into());
+                }
+            }
             "--key-file" => {
                 i += 1;
                 let raw = args.get(i).ok_or("missing --key-file value")?;
@@ -352,6 +361,7 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
         metrics,
         api,
         key_mode,
+        consensus_key_file,
         network,
         join,
     })
@@ -419,6 +429,7 @@ pub fn print_node_help() {
          --checkpoint      Block to start from, as height:hash, if peers no longer have older ones (default: agreed by the listed peers)\n  \
          --api-addr        Read-only JSON API, see docs/API.md (default 127.0.0.1, rpc port + 2000)\n  \
          --metrics-addr    Metrics/health HTTP endpoint (default rpc port + 1000)\n  \
+         --consensus-key-file  Optional signer staged for a finalized assignment\n  \
          --key-file        Validator private key file (default $QUBIT_KEY_FILE or /etc/qubit/validator.key)\n  \
          --validator-set   Validator public-key registry (default $QUBIT_VALIDATOR_SET or /etc/qubit/validator-set)\n  \
          --genesis         The network's launch file: validators, owners and name. Replaces --validator-set\n  \

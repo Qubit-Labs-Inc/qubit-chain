@@ -74,11 +74,7 @@ impl StateMachine {
             .iter()
             .rev()
             .take(2)
-            .flat_map(|set| {
-                set.members
-                    .iter()
-                    .map(move |m| self.rotations.signer(&m.key, set.start_height))
-            })
+            .flat_map(|set| set.members.iter().map(|m| m.key))
             .collect();
         keys.sort_unstable();
         keys.dedup();
