@@ -12,11 +12,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --locked --release -p qubit-node -p qubit-crypto
       - run: python3 -m unittest discover -s deploy/update
       - run: sh deploy/update/bundle.sh
+      - run: bash scripts/rehearse-systemd.sh
       - run: python3 scripts/rehearse-v4.py --bundle
       - uses: actions/upload-artifact@v4
         with:
