@@ -3,6 +3,8 @@
 //! Every command that signs asks the node for the network's chain id first, so
 //! a signature made here is only ever valid on the network it was made for.
 
+pub mod rotation;
+
 use std::collections::HashMap;
 use std::env;
 use std::net::SocketAddr;

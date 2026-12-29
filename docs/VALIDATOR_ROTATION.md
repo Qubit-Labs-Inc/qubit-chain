@@ -55,7 +55,7 @@ Before proposing a release, decide production retention and key reuse policy, re
 
 ## Four-node handoff rehearsal
 
-Run `python3 scripts/rehearse-rotation.py` from a committed checkout on Linux with Rust and Python 3. Leave the four loopback ports in each range starting at 33000, 34000, 35000 and 36000 free. The script builds two disposable copies of HEAD. Only the second copy accepts the fixture upgrade. Neither binary is a release artifact. The fixture wallet has both signing keys solely for this local experiment.
+Run `python3 scripts/rehearse-rotation.py` from a committed checkout on Linux with Rust and Python 3. Leave the four loopback ports in each range starting at 33000, 34000, 35000 and 36000 free. The script builds two disposable copies of HEAD. Only the second copy accepts the fixture upgrade. Neither binary is a release artifact. The harness runs the [offline commands](OFFLINE_ROTATION.md) as separate processes in one temporary directory and checks the transaction hash before and after fixture relay. Only the temporary build contains the relay command.
 
 The node loads an optional existing validator key file with `--consensus-key-file`. It will only select that signer when the finalized state assigns it to the original authority’s seat. By default the original key also identifies the peer. A [separate peer key](PEER_KEYS.md) changes transport identity only. Normal startup still requires the authority online. The fixture also exercises a delegated restart with `--offline-authority`. The staged key file must remain available across restarts. Do not replace the original key, change the data directory, copy the database to a second signer, or erase the journal.
 

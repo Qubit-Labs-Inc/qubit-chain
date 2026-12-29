@@ -494,6 +494,7 @@ pub fn print_node_help() {
          genesis check <genesis-file>   Build the launch and print its chain id, block hash and state root\n  \
          checkpoint <rpc addr,...>      Print the newest checkpoint all of those nodes agree on\n\n\
          Wallet subcommands:\n  \
+         rotation --help   Offline rotation signing and backup checks\n  \
          wallet address --seed <N>\n  \
          wallet balance --seed <N> --rpc <ADDR>\n  \
          wallet send --seed <N> --to <HEX> --value <V> --rpc <ADDR>\n  \
