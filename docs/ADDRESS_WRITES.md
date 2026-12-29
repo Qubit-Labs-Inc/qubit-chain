@@ -172,3 +172,19 @@ the committed state. Before changing ChainStore, compare production and
 experimental writes in isolation across restart, checkpoint replacement,
 pruning and process interruption. Do not infer transaction throughput from
 the synthetic storage benchmarks.
+
+For the larger replay use a disposable filesystem with several GiB free.
+
+```sh
+cargo test --locked --release -p qubit-storage --test address_writes -- \
+  --ignored --exact replay::million_account_signed_replay --nocapture
+```
+
+Both sizes independently reopen ChainStore and Delta after each commit.
+The baseline must match the complete expected snapshot before comparing
+Delta against it. The four per-block stage readings are diagnostic only.
+ChainStore also persists the block, maintains history and prunes journals.
+Delta persists only snapshot parts, account changes and block IDs. The
+test excludes database open, signing, candidate setup, auditing and recovery
+from those timings. Use the separate state scaling baseline for repeated
+measurements of the current validator path.

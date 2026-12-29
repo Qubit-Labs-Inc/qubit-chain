@@ -2,6 +2,8 @@ name: Address-keyed writes
 on:
   pull_request:
     paths:
+      - crates/qubit-core/src/state/journal.rs
+      - crates/qubit-storage/examples/support/**
       - crates/qubit-storage/tests/address_writes.rs
       - crates/qubit-storage/tests/address/**
       - scripts/address-writes.py
@@ -25,10 +27,18 @@ jobs:
           python3 scripts/address-writes.py samples.csv
           python3 scripts/address-writes.py heads.csv --heads
           python3 scripts/address-writes.py delta.csv --delta
+      - name: Replay one million accounts through both stores
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --release -p qubit-storage --test address_writes -- \
+            --ignored --exact replay::million_account_signed_replay --nocapture 2>&1 | tee signed.log
+          grep -q '1 passed' signed.log
       - uses: actions/upload-artifact@v4
         with:
           name: address-writes
           path: |
+            signed.log
             samples.csv
             samples.summary.csv
             heads.csv

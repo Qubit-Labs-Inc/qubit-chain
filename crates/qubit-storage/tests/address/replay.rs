@@ -4,14 +4,24 @@ use super::{
     support::{certify, snapshot},
 };
 use qubit_core::{
-    dev_genesis, dev_keypair, Address, Block, BlockHeader, CoreError, SignedTransaction,
-    StateMachine, Transaction, ValidatorBitmap,
+    dev_accounts, dev_keypair, genesis_with_accounts, Address, Block, BlockHeader, CoreError,
+    Encode, SignedTransaction, StateMachine, Transaction, ValidatorBitmap, ValidatorSetKeys,
 };
 use redb::Database;
 use std::collections::BTreeSet;
 
-fn chain() -> Vec<Block> {
-    let (mut sm, genesis) = dev_genesis();
+fn genesis(rows: usize) -> (StateMachine, Block) {
+    let mut funded = dev_accounts();
+    for index in funded.len()..rows {
+        let mut key = [0; 32];
+        key[..8].copy_from_slice(&(index as u64).to_be_bytes());
+        funded.push((Address(key), 1));
+    }
+    genesis_with_accounts(&ValidatorSetKeys::dev_derived(), &funded)
+}
+
+fn chain(rows: usize) -> Vec<Block> {
+    let (mut sm, genesis) = genesis(rows);
     let mut chain = vec![genesis];
     let sender = dev_keypair(0);
     let owner = Address::from_public_key(&sender.public.0);
@@ -68,7 +78,19 @@ fn diff(before: &StateMachine, after: &StateMachine) -> Vec<Address> {
 
 #[test]
 fn signed_changes_survive_abort_retry_and_reopen() {
-    let blocks = chain();
+    compare(8);
+}
+
+#[test]
+#[ignore = "large disposable databases, run separately in release mode"]
+fn million_account_signed_replay() {
+    compare(1_000_000);
+}
+
+fn compare(rows: usize) {
+    use qubit_storage::ChainStore;
+    use std::time::Instant;
+    let blocks = chain(rows);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("signed.redb");
     let open = || {
@@ -77,17 +99,33 @@ fn signed_changes_survive_abort_retry_and_reopen() {
             blocks.iter().map(Block::hash).collect(),
         )
     };
-    let (mut sm, genesis) = dev_genesis();
+    let (mut sm, genesis) = genesis(rows);
+    assert_eq!(sm.accounts().len(), rows);
+    let control_path = dir.path().join("control.redb");
+    let control = || ChainStore::open(&control_path).unwrap();
+    control()
+        .commit_genesis(
+            &genesis,
+            &snapshot(&sm, &genesis),
+            &ValidatorSetKeys::dev_derived(),
+        )
+        .unwrap();
     let mut db = open();
     db.replace(&snapshot(&sm, &genesis));
     for (index, pair) in blocks.windows(2).enumerate() {
         let parent = &pair[0];
         let block = &pair[1];
         let mut candidate = sm.clone();
+        let t = Instant::now();
         let keys = candidate.apply_block_tracked(block).unwrap();
+        let apply = t.elapsed();
         assert_eq!(keys, diff(&sm, &candidate));
         assert_eq!(keys.len(), [1, 2, 0, 3][index]);
+        let t = Instant::now();
         let mut next = snapshot(&candidate, block);
+        let export = t.elapsed();
+        let mut expected = vec![];
+        next.encode(&mut expected);
         if index == 1 {
             assert!(matches!(
                 db.delta(&mut next, &keys, parent.hash(), |tx| {
@@ -101,14 +139,28 @@ fn signed_changes_survive_abort_retry_and_reopen() {
             db.validate(&snapshot(&sm, parent));
         }
         // Keep the candidate and its key list until the durable write succeeds.
-        assert!(db
+        let baseline = control();
+        let t = Instant::now();
+        baseline.commit_block(block, &next).unwrap();
+        let commit = t.elapsed();
+        drop(baseline);
+        let stats = db
             .delta(&mut next, &keys, parent.hash(), store::commit)
             .unwrap()
-            .is_some());
+            .unwrap();
+        eprintln!("rows={rows} height={} changed={} apply={apply:?} export={export:?} chainstore={commit:?} delta_ns={}", block.header.height,keys.len(),stats.total+stats.encode);
+        let saved = control().load_snapshot().unwrap().unwrap();
+        let mut actual = vec![];
+        saved.encode(&mut actual);
+        assert!(
+            expected == actual,
+            "ChainStore differs from canonical export"
+        );
+        drop((expected, actual));
         sm = candidate;
         drop(db);
         db = open();
-        db.validate(&snapshot(&sm, block));
+        db.validate(&saved);
         assert_eq!(sm.state_root(), block.header.state_root);
         assert!(db
             .delta(&mut next, &keys, parent.hash(), store::commit)
@@ -119,8 +171,8 @@ fn signed_changes_survive_abort_retry_and_reopen() {
 
 #[test]
 fn failed_execution_does_not_publish_or_leak_changes() {
-    let blocks = chain();
-    let (mut sm, _) = dev_genesis();
+    let blocks = chain(8);
+    let (mut sm, _) = genesis(8);
     let before = sm.export_snapshot();
     for wrong_root in [true, false] {
         let mut bad = blocks[1].clone();
