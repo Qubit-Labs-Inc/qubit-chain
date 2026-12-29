@@ -46,6 +46,7 @@ pub fn read(db: &Database, layout: Layout) -> Vec<u8> {
 
 #[derive(Default)]
 pub struct Stats {
+    pub encode: u128,
     pub inserted: usize,
     pub removed: usize,
     pub rebuild: u128,
@@ -87,47 +88,15 @@ pub fn persist(
             assert_eq!(snap.finalized_height, 0);
         }
         if let Some(table) = accounts.as_mut() {
-            // Schema 11 dev fixture: head, chain ID, schedule, account count.
-            assert_eq!(snap.schema_version, 11);
-            let offset = 44 + 32 + 4 + 12 * snap.state.protocol.activations().len() + 4;
-            let rows = &snap.state.accounts;
-            let prefix = &bytes[..offset];
-            let suffix = &bytes[offset + 56 * rows.len()..];
-            parts.insert(0, prefix).unwrap();
-            stats.inserted += prefix.len();
-            if old.is_empty() {
-                parts.insert(1, suffix).unwrap();
-                stats.inserted += suffix.len();
-                for row in bytes[offset..bytes.len() - suffix.len()]
-                    .as_chunks::<56>()
-                    .0
-                {
-                    assert!(table.insert(&row[..32], &row[32..]).unwrap().is_none());
-                    stats.inserted += 56;
-                }
-            } else {
-                let changed = parts.get(1).unwrap().unwrap().value() != suffix;
-                if changed {
-                    parts.insert(1, suffix).unwrap();
-                    stats.inserted += suffix.len();
-                }
-                for addr in dirty {
-                    match rows.binary_search_by_key(addr, |r| r.0) {
-                        Ok(i) => {
-                            let pos = offset + i * 56;
-                            assert_eq!(&bytes[pos..pos + 32], addr.as_bytes());
-                            table
-                                .insert(&addr.0[..], &bytes[pos + 32..pos + 56])
-                                .unwrap();
-                            stats.inserted += 56;
-                        }
-                        Err(_) => {
-                            assert!(table.remove(&addr.0[..]).unwrap().is_some());
-                            stats.removed += 32;
-                        }
-                    }
-                }
-            }
+            write_rows(
+                &mut parts,
+                table,
+                snap,
+                &bytes,
+                dirty,
+                old.is_empty(),
+                &mut stats,
+            );
         } else {
             let width = if layout == Layout::Full {
                 usize::MAX
@@ -158,3 +127,59 @@ pub fn persist(
     stats.total = start.elapsed().as_nanos();
     stats
 }
+
+fn write_rows(
+    parts: &mut redb::Table<u64, &[u8]>,
+    table: &mut redb::Table<&[u8], &[u8]>,
+    snap: &ChainSnapshot,
+    bytes: &[u8],
+    dirty: &[Address],
+    initial: bool,
+    stats: &mut Stats,
+) {
+    // Schema 11 dev fixture: head, chain ID, schedule, account count.
+    assert_eq!(snap.schema_version, 11);
+    let offset = 44 + 32 + 4 + 12 * snap.state.protocol.activations().len() + 4;
+    let rows = &snap.state.accounts;
+    let prefix = &bytes[..offset];
+    let suffix = &bytes[offset + 56 * rows.len()..];
+    parts.insert(0, prefix).unwrap();
+    stats.inserted += prefix.len();
+    if initial {
+        parts.insert(1, suffix).unwrap();
+        stats.inserted += suffix.len();
+        for row in bytes[offset..bytes.len() - suffix.len()]
+            .as_chunks::<56>()
+            .0
+        {
+            assert!(table.insert(&row[..32], &row[32..]).unwrap().is_none());
+            stats.inserted += 56;
+        }
+    } else {
+        let changed = parts.get(1).unwrap().unwrap().value() != suffix;
+        if changed {
+            parts.insert(1, suffix).unwrap();
+            stats.inserted += suffix.len();
+        }
+        for addr in dirty {
+            match rows.binary_search_by_key(addr, |r| r.0) {
+                Ok(i) => {
+                    let pos = offset + i * 56;
+                    assert_eq!(&bytes[pos..pos + 32], addr.as_bytes());
+                    table
+                        .insert(&addr.0[..], &bytes[pos + 32..pos + 56])
+                        .unwrap();
+                    stats.inserted += 56;
+                }
+                Err(_) => {
+                    assert!(table.remove(&addr.0[..]).unwrap().is_some());
+                    stats.removed += 32;
+                }
+            }
+        }
+    }
+}
+
+#[path = "heads.rs"]
+mod heads;
+pub use heads::{commit, Trial};

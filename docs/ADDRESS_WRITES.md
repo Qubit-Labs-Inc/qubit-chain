@@ -85,3 +85,34 @@ state, historical formats, migration, old readers, key rotation and state
 copies. Preserve nonce checks and commit state, block, metadata and journal
 atomically. Inject process failures and put limits on recovery. Never replace
 full validation with trust in an unauthenticated head.
+
+## Validated head comparison
+
+Run `python3 scripts/address-writes.py heads.csv --heads` on Linux with
+a fresh output path. Both modes use the same address table, two-phase
+transactions, synthetic block history, metadata checks and dirty keys.
+Decode rebuilds and decodes the prior snapshot for each write. Cached
+keeps just its height and hash after checking the fixture's canonical
+bytes, restored root and history on open. Each trial owns its database.
+Writes require exclusive access. Only a successful commit publishes a
+new head. An uncertain result invalidates the cache. Replacing a state
+copy clears the old history and revalidates against the new checkpoint.
+
+Four seeds (71 to 74) alternate which mode runs first. The other workloads
+and sizes are unchanged. Each case has 32 measured samples per mode and
+size. Paired differences subtract Decode within each seed, round and case.
+The new summary adds median next-snapshot encoding and the median of each
+sample's encoding plus persistence time. Reopen includes fixture validation
+and root computation, measured once per process and repeated in the CSV.
+The OS page cache is not flushed. Peak memory includes open validation.
+History and database overhead are excluded from logical row bytes.
+
+The harness uses deterministic synthetic IDs and an external expected
+snapshot. It tests replay, gaps, bad parents, conflicting IDs, same-height
+replacement, damaged rows and history on reopen, and simulated errors
+before and after durability. It does not authenticate arbitrary on-disk
+changes between opens, simulate power loss, or check real signatures.
+Snapshot preparation, execution and signing are outside the timed path.
+Before considering node use, exercise real block replay and all writers,
+including pruning and state copies, with an authenticated checkpoint,
+crash recovery, concurrent callers and bounded restart memory.
