@@ -119,7 +119,7 @@ def rehearse(work, old, new, digest, v5_digest=None, v6_digest=None, pool_releas
             wallet("send", "--seed", str(i), "--to", addr, "--value", "10000")
         idle = "accounts/" + wallet("address", "--seed", "3")
         if retry_manifests:
-            retry_rehearsal(chain, addresses, retry_manifests, wallet, until, roll)
+            retry_rehearsal(chain, addresses, retry_manifests, wallet, until, None if old == new else roll)
             return
         status = until(lambda s: s["height"] >= 251)
         assert status["next_version"] == 3 and status["proposal_target"] == 751
@@ -304,14 +304,14 @@ def retry_rehearsal(chain, addresses, manifests, wallet, until, roll):
     # Align activation with the observed block 2252 and the original dev
     # validator set. The last process remains on v7 until after the retry.
     for version in range(4, 9):
-        if version == 8:
+        if version == 8 and roll:
             for i in range(3):
                 roll(i)
             until(lambda s: s["height"] >= 1951, timeout=240)
         else:
             until(lambda s: s["next_version"] == version - 1 and s["height"] >= 151)
         target = api()["proposal_target"]
-        if version == 8:
+        if version == 8 and roll:
             assert target == 2251
         digest = hashlib.sha3_256((manifests / f"v{version}.manifest").read_bytes()).hexdigest()
         proposal = wallet("propose-upgrade", "--dev-validator", "0", "--version", str(version),
@@ -323,6 +323,20 @@ def retry_rehearsal(chain, addresses, manifests, wallet, until, roll):
         assert status[f"v{version}_approval"] == dict(first=target, release=digest, proposal=proposal)
         print("Activated", version, "at", target, flush=True)
 
+    if not roll:
+        for i in IDS:
+            assert api(i, "status")["chain_id"] == chain
+            assert api(i, "status")["local_seat"] in IDS
+            for v in range(4, 9):
+                receipt = status[f"v{v}_approval"]
+                assert api(i)[f"v{v}_approval"] == receipt
+                h = receipt["first"]
+                block = api(i, f"blocks/{h}")
+                assert block["hash"] == api(0, f"blocks/{h}")["hash"]
+                assert block["state_root"] == api(0, f"blocks/{h}")["state_root"]
+                assert len(set(block["signer_seats"])) >= 3
+        print("PASS one binary through v4-v8, matching receipts, hashes and roots")
+        return
     until(lambda s: api(3)["height"] == 2250 and api(3)["upgrade_required"])
     # At 2252 the first three legacy draws all select seat 2. A different
     # first backup is guaranteed by the unit vectors, independent of clocks.
@@ -355,13 +369,20 @@ if __name__ == "__main__":
     parser.add_argument("--v7", action="store_true", help="continue to v7 with a synthetic balance")
     parser.add_argument("--lag-v6", action="store_true", help="keep one validator on v6 until v7 finalizes")
     parser.add_argument("--v8", action="store_true", help="replay the missing proposer at height 2252")
+    parser.add_argument("--bundle", action="store_true", help="one build across five governance rounds")
     args = parser.parse_args()
+    if args.bundle and sum(vars(args).values()) != 1:
+        parser.error("--bundle runs alone")
     if args.v8 and (args.v5 or args.v6 or args.v7 or args.lag_v6):
         parser.error("--v8 runs its own v3 to v8 sequence")
     if args.lag_v6 and not args.v7:
         parser.error("--lag-v6 requires --v7")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
+        if args.bundle:
+            new = build(work / "bundle", "HEAD", epoch=150)
+            rehearse(work, new, new, None, retry_manifests=work / "bundle/crates/qubit-core/src/state")
+            raise SystemExit(0)
         if args.v8:
             old = build(work / "v7", "03b50ddff1c4a94e43d5bbd315dcda7922da2eb0", epoch=150)
             new = build(work / "v8", "HEAD", epoch=150)
