@@ -1,0 +1,41 @@
+name: State scaling
+on:
+  pull_request:
+    paths:
+      - crates/qubit-storage/examples/state_scaling.rs
+      - .github/workflows/state-scaling.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Measure disposable dev chains
+        run: |
+          rustc -Vv
+          lscpu
+          cargo build --release --locked -p qubit-storage --example state_scaling
+          /usr/bin/time -v target/release/examples/state_scaling 15 > samples.csv
+          python3 - <<'PY'
+          import csv, itertools, statistics
+          with open('samples.csv') as f:
+              for key, group in itertools.groupby(csv.DictReader(f), lambda r: (r['rows'], r['tx'])):
+                  data = list(group)
+                  assert len(data) == 15
+                  print(key, data[0]['snapshot_bytes'], {
+                      k.replace("_ns", "_ms"): round(statistics.median(int(row[k]) for row in data)/1e6, 3)
+                      for k in data[0] if k.endswith('_ns')
+                  }, 'median ms in column order')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: state-scaling
+          path: samples.csv
