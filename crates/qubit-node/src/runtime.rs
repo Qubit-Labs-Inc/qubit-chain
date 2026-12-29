@@ -6,10 +6,10 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::peer_bindings::PeerBindings;
 use qubit_consensus::engine::{ConsensusEngine, ConsensusEvent};
 use qubit_consensus::message::ConsensusMessage;
 use qubit_core::Checkpoint;
-use qubit_crypto::DsaPublicKey;
 use qubit_network::{GossipNode, NetworkMessage, NodeId};
 use qubit_storage::ChainStore;
 
@@ -45,6 +45,7 @@ pub struct CatchUp {
 
 pub struct NodeRuntime {
     pub gossip: GossipNode,
+    bindings: PeerBindings,
     pub consensus: Arc<Mutex<ConsensusEngine>>,
     pub peer_rpcs: Vec<SocketAddr>,
     catch_up: CatchUp,
@@ -65,6 +66,7 @@ pub struct NodeRuntime {
 impl NodeRuntime {
     pub fn new(
         gossip: GossipNode,
+        bindings: PeerBindings,
         consensus: Arc<Mutex<ConsensusEngine>>,
         catch_up: CatchUp,
         store: Arc<ChainStore>,
@@ -73,6 +75,7 @@ impl NodeRuntime {
     ) -> Self {
         Self {
             gossip,
+            bindings,
             consensus,
             peer_rpcs: catch_up.listed.clone(),
             catch_up,
@@ -309,12 +312,9 @@ impl NodeRuntime {
         };
         // Consensus messages are only worth reading from validators of the
         // current and previous epoch. This follows the registry as it changes.
-        self.gossip.set_consensus_senders(
-            participants
-                .iter()
-                .map(|key| NodeId::from_public_key(&DsaPublicKey(*key)))
-                .collect(),
-        );
+        let senders = self.bindings.senders(&participants);
+        self.gossip
+            .set_consensus_senders(senders.iter().copied().collect());
 
         let connected_nodes: HashSet<NodeId> =
             self.gossip.connected_peer_ids().into_iter().collect();
@@ -328,9 +328,9 @@ impl NodeRuntime {
             if vid == our_id {
                 continue;
             }
-            let node = NodeId::from_public_key(&DsaPublicKey(*key));
+            let node = self.bindings.resolve(key);
             let misses = failures.entry(*key).or_insert(0);
-            if connected_nodes.contains(&node) {
+            if senders.contains(&node) && connected_nodes.contains(&node) {
                 *misses = 0;
                 events.extend(self.consensus.lock().unwrap().mark_validator_present(vid));
             } else {

@@ -17,9 +17,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use qubit_network::{GossipIdentity, GossipNode, NodeId, NodeIdentity};
+use qubit_network::{GossipIdentity, GossipNode, NodeIdentity};
 use qubit_node::api;
 use qubit_node::observe::{self, registry::HealthRegistry};
+use qubit_node::peer_bindings::PeerBindings;
 use qubit_node::peer_file::PeerFile;
 use qubit_node::rpc;
 use qubit_node::runtime::{CatchUp, NodeRuntime};
@@ -55,9 +56,18 @@ fn run_node() {
         "qubit-node starting"
     );
 
-    // Durable load-or-genesis first: this resolves keys, reconciles the
-    // validator set (persisted vs. local file), and yields the material the
-    // gossip identity below is built from.
+    let bindings = PeerBindings::load(config.peer_bindings.as_deref()).unwrap_or_else(|reason| {
+        tracing::error!(reason, "invalid peer bindings");
+        std::process::exit(1);
+    });
+    let load_role = |path: &std::path::Path| {
+        qubit_core::ValidatorKeyMaterial::load(path).unwrap_or_else(|_| {
+            tracing::error!(path=%path.display(),"cannot load key, check file and permissions");
+            std::process::exit(1);
+        })
+    };
+    let peer = config.peer_key_file.as_deref().map(load_role);
+    let signer = config.consensus_key_file.as_deref().map(load_role);
     let Bootstrapped {
         mut engine,
         store,
@@ -77,11 +87,18 @@ fn run_node() {
         }
     };
 
-    if let Some(path) = &config.consensus_key_file {
-        let signer = qubit_core::ValidatorKeyMaterial::load(path).unwrap_or_else(|_| {
-            tracing::error!("cannot load staged signer, check file and permissions");
+    let transport = bindings
+        .local(
+            &material.dsa.public,
+            peer.as_ref(),
+            signer.as_ref().map(|s| &s.dsa.public),
+        )
+        .unwrap_or_else(|reason| {
+            tracing::error!(reason, "invalid key roles");
             std::process::exit(1);
-        });
+        })
+        .unwrap_or_else(|| NodeIdentity::from_seed(material.dsa.seed()));
+    if let Some(signer) = signer {
         if let Err(reason) = engine.stage_consensus_signer(signer.dsa) {
             tracing::error!(reason, "invalid staged signer");
             std::process::exit(1);
@@ -108,7 +125,7 @@ fn run_node() {
         .collect();
 
     let peer_file = PeerFile::in_dir(&config.data_dir);
-    let mut seeds = match resolve_seeds(&config.bootstrap, &validator_set) {
+    let mut seeds = match resolve_seeds(&config.bootstrap, &validator_set, &bindings) {
         Ok(s) => s,
         Err(e) => {
             tracing::error!(error = %e, "invalid --bootstrap-peers");
@@ -124,14 +141,13 @@ fn run_node() {
     }
     // Who may steer consensus at startup. The runtime keeps this current as
     // the registry changes.
-    let validator_nodes: Vec<NodeId> = engine
-        .consensus_participants()
-        .iter()
-        .map(|key| NodeId::from_public_key(&qubit_crypto::DsaPublicKey(*key)))
-        .collect();
-
-    // Peer identity stays with the registry key when the vote signer changes.
-    let identity = GossipIdentity::new(NodeIdentity::from_seed(material.dsa.seed()));
+    let participants = engine.consensus_participants();
+    let validator_nodes = bindings.senders(&participants);
+    if validator_nodes.len() != participants.len() {
+        tracing::error!("multiple validator authorities resolve to the same peer");
+        std::process::exit(1);
+    }
+    let identity = GossipIdentity::new(transport);
     let node_id = identity.node_id();
     let gossip = match GossipNode::bind_with_consensus_senders(
         identity,
@@ -139,7 +155,7 @@ fn run_node() {
         seeds,
         config.max_peers,
         // Anyone may connect and relay, but only validators steer consensus.
-        Some(validator_nodes),
+        Some(validator_nodes.into_iter().collect()),
     ) {
         Ok(g) => g,
         Err(e) => {
@@ -184,6 +200,7 @@ fn run_node() {
 
     let runtime = NodeRuntime::new(
         gossip,
+        bindings,
         consensus,
         CatchUp {
             listed: peer_rpcs,

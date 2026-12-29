@@ -13,6 +13,7 @@ pub enum KeyMode {
     Dev { validators: usize },
     /// Production: load/generate private key file + validator-set registry.
     File {
+        require_existing: bool,
         key_file: PathBuf,
         validator_set: PathBuf,
         /// The launch file of a real network. When given, it is the source of
@@ -33,15 +34,23 @@ impl KeyMode {
 
 /// Resolve this node's own private key material (identity to sign/handshake).
 ///
-/// In [`KeyMode::File`] the key file is created (mode 0600) on first startup if
+/// With no separate key roles the key file is created (mode 0600) on first startup if
 /// absent; thereafter it is loaded. Cross-checking the resulting public key
 /// against the authoritative validator set is deferred to bootstrap, which knows
 /// whether the authoritative set is the durably-embedded one or a local file.
 pub fn resolve_material(mode: &KeyMode, validator_id: u8) -> Result<ValidatorKeyMaterial, String> {
     match mode {
         KeyMode::Dev { .. } => Ok(ValidatorKeyMaterial::dev_derived(validator_id)),
-        KeyMode::File { key_file, .. } => ValidatorKeyMaterial::load_or_generate(key_file)
-            .map_err(|e| format!("key file {}: {e:?}", key_file.display())),
+        KeyMode::File {
+            key_file,
+            require_existing,
+            ..
+        } => if *require_existing {
+            ValidatorKeyMaterial::load(key_file)
+        } else {
+            ValidatorKeyMaterial::load_or_generate(key_file)
+        }
+        .map_err(|e| format!("key file {}: {e:?}", key_file.display())),
     }
 }
 
@@ -103,12 +112,32 @@ pub fn run_key_subcommand() -> Result<(), String> {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         return Err(
-            "usage: qubit-node key <export-pubkey|generate> --key-file <path> [--id <N>]".into(),
+            "usage: qubit-node key <export-pubkey|generate|inspect> --key-file <path> [--id <N>]"
+                .into(),
         );
     }
 
     match args[2].as_str() {
         "export-pubkey" => key_export_pubkey(&args[3..]),
+        "inspect" => {
+            let [flag, path] = &args[3..] else {
+                return Err("usage: key inspect --key-file <path>".into());
+            };
+            if flag != "--key-file" {
+                return Err("expected --key-file".into());
+            }
+            let key = ValidatorKeyMaterial::load(std::path::Path::new(path))
+                .map_err(|_| "cannot load key, check file and permissions")?;
+            println!(
+                "{}",
+                qubit_network::NodeId::from_public_key(&key.dsa.public)
+            );
+            eprintln!(
+                "fingerprint {}",
+                qubit_core::key_fingerprint(&key.dsa.public.0)
+            );
+            Ok(())
+        }
         "generate" => key_generate(&args[3..]),
         other => Err(format!("unknown key subcommand: {other}")),
     }
@@ -202,9 +231,10 @@ pub fn print_key_help() {
          Subcommands:\n  \
          key export-pubkey --key-file <path> [--id <N>]\n    \
          Print validator-set line (public keys only) for genesis ceremony.\n  \
+         key inspect --key-file <path>  Print public node ID and fingerprint.\n  \
          key generate --key-file <path>\n    \
          Generate a new random key file (refuses to overwrite).\n\n\
-         The node also auto-generates --key-file on first startup if missing."
+         Without separate roles the node generates --key-file on first startup if missing."
     );
 }
 
@@ -235,8 +265,22 @@ mod tests {
     }
 
     #[test]
+    fn explicit_roles_never_generate_missing_authority() {
+        let path = std::env::temp_dir().join(format!("qubit-unprovisioned-{}", std::process::id()));
+        let mode = KeyMode::File {
+            require_existing: true,
+            key_file: path.clone(),
+            validator_set: PathBuf::new(),
+            genesis: None,
+        };
+        assert!(resolve_material(&mode, 0).is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn missing_validator_set_file_yields_none() {
         let mode = KeyMode::File {
+            require_existing: true,
             key_file: PathBuf::from("does-not-exist.key"),
             validator_set: PathBuf::from("does-not-exist-set"),
             genesis: None,

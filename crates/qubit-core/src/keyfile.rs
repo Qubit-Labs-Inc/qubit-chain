@@ -8,9 +8,7 @@
 use std::fs;
 use std::path::Path;
 
-#[cfg(unix)]
 use std::fs::OpenOptions;
-#[cfg(unix)]
 use std::io::Write;
 
 #[cfg(unix)]
@@ -122,33 +120,22 @@ impl ValidatorKeyMaterial {
 }
 
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+    // Check and create in one operation so racing generators cannot replace
+    // an existing secret or follow a dangling symlink.
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
-    {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(|e| CoreError::KeyFile {
-                path: path.display().to_string(),
-                reason: format!("create key file: {e}"),
-            })?;
-        file.write_all(bytes).map_err(|e| CoreError::KeyFile {
+    options.mode(0o600);
+    let mut file = options.open(path).map_err(|e| CoreError::KeyFile {
+        path: path.display().to_string(),
+        reason: format!("create key file: {e}"),
+    })?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| CoreError::KeyFile {
             path: path.display().to_string(),
-            reason: format!("write key file: {e}"),
-        })?;
-        return Ok(());
-    }
-
-    #[cfg(not(unix))]
-    {
-        fs::write(path, bytes).map_err(|e| CoreError::KeyFile {
-            path: path.display().to_string(),
-            reason: format!("write key file: {e}"),
-        })?;
-        Ok(())
-    }
+            reason: format!("persist key file: {e}"),
+        })
 }
 
 /// True if a Unix mode grants any group/other access (i.e. not 0600-or-tighter).
@@ -215,6 +202,7 @@ mod tests {
         let _ = fs::remove_file(&path);
         let a = ValidatorKeyMaterial::generate();
         a.write(&path).unwrap();
+        assert!(ValidatorKeyMaterial::generate().write(&path).is_err());
         let b = ValidatorKeyMaterial::load(&path).unwrap();
         assert_eq!(a.dsa.public, b.dsa.public);
         assert_eq!(a.kem.public, b.kem.public);
