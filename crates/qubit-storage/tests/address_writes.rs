@@ -80,7 +80,7 @@ fn edit(s: &mut ChainSnapshot, seed: u64, case: &str, round: usize) -> Vec<Addre
     dirty
 }
 
-fn check(db: &Database, layout: Layout, s: &ChainSnapshot) {
+fn check(db: &Database, layout: Layout, s: &ChainSnapshot) -> ChainSnapshot {
     let actual = read(db, layout);
     let mut bytes = Vec::new();
     s.encode(&mut bytes);
@@ -88,6 +88,7 @@ fn check(db: &Database, layout: Layout, s: &ChainSnapshot) {
     let saved = ChainSnapshot::decode(&actual).unwrap();
     assert_eq!(saved.finalized_height, s.finalized_height);
     assert_eq!(saved.last_finalized_hash, s.last_finalized_hash);
+    saved
 }
 
 fn io() -> [u64; 2] {
@@ -208,4 +209,56 @@ fn wrong_head_aborts_without_replacing_data() {
         snap.finalized_height = 0;
         check(&db, layout, &snap);
     }
+}
+
+#[test]
+#[ignore = "Linux release benchmark, use scripts/address-writes.py --heads"]
+fn heads() {
+    use std::time::Instant;
+    let mode = env::var("LAYOUT").unwrap();
+    assert!(matches!(mode.as_str(), "Decode" | "Cached"));
+    let rows = env::var("ROWS").unwrap().parse().unwrap();
+    let seed = env::var("SEED").unwrap().parse().unwrap();
+    let rounds = env::var("ROUNDS").unwrap().parse().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trial.redb");
+    let open = || {
+        store::Trial::new(
+            Database::builder()
+                .set_cache_size(32 * 1024 * 1024)
+                .create(&path)
+                .unwrap(),
+            mode == "Cached",
+        )
+    };
+    let mut snap = fixture(rows, seed);
+    open().replace(&snap);
+    let t = Instant::now();
+    let mut trial = open();
+    trial.validate(&snap);
+    let reopen = t.elapsed().as_nanos();
+    for round in 0..=rounds {
+        for case in CASES {
+            let parent = snap.last_finalized_hash;
+            let dirty = edit(&mut snap, seed, case, round);
+            let before = io();
+            let st = trial
+                .append(&snap, &dirty, parent, store::commit)
+                .unwrap()
+                .unwrap();
+            let after = io();
+            if round == 0 {
+                trial.verify(&snap);
+            } else {
+                println!("sample,{rows},{seed},{round},{case},{mode},{},{},{},{},{},{},{},{},{},{reopen}",dirty.len(),st.inserted,st.removed,st.total,st.rebuild,st.decode,after[0]-before[0],after[1]-before[1],st.encode);
+            }
+        }
+    }
+    let status = fs::read_to_string("/proc/self/status").unwrap();
+    println!(
+        "{}",
+        status.lines().find(|l| l.starts_with("VmHWM:")).unwrap()
+    );
+    drop(trial);
+    open().validate(&snap);
 }
