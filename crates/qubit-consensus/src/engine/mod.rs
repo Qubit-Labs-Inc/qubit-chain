@@ -310,6 +310,41 @@ impl ConsensusEngine {
         Ok(engine)
     }
 
+    /// Resume under a public staking identity only when durable state assigns
+    /// this distinct signing key to its seat at the next height. Consume the
+    /// engine so an unsuccessful check cannot leave a partially rebound signer.
+    pub fn resume_delegated(
+        mut self,
+        authority: qubit_core::registry::ValidatorKey,
+    ) -> Result<Self, &'static str> {
+        use qubit_core::SigningKeys;
+        let next = self
+            .finalized_height
+            .checked_add(1)
+            .ok_or("invalid finalized height")?;
+        if self.height != 0
+            || self.finalized_height == 0
+            || !self.state.supports_height(next)
+            || authority == self.signing_key.public.0
+        {
+            return Err("expected a supported restart with a distinct consensus signer");
+        }
+        let seat = self
+            .state
+            .active_set_at(next)
+            .and_then(|set| set.position_of(&authority))
+            .ok_or("authority has no active seat")?;
+        if self.state.view_at(next).signing_key(seat as ValidatorId)
+            != Some(&self.signing_key.public)
+        {
+            return Err("consensus key does not match finalized delegation");
+        }
+        self.own_key = authority;
+        // start_height refreshes membership after journal restoration.
+        self.is_member = false;
+        Ok(self)
+    }
+
     /// Rebuild engine state from dev genesis (used when peer chain diverged).
     pub fn rebuild_from_genesis(validator: ValidatorId) -> Self {
         let validator_set = ValidatorSetKeys::dev_derived();

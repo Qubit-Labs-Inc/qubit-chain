@@ -72,6 +72,7 @@ fn run_node() {
         mut engine,
         store,
         material,
+        offline_authority,
         validator_set,
     } = match bootstrap_engine(
         config.validator_id,
@@ -89,15 +90,25 @@ fn run_node() {
 
     let transport = bindings
         .local(
-            &material.dsa.public,
+            offline_authority.as_ref().unwrap_or(&material.dsa.public),
             peer.as_ref(),
-            signer.as_ref().map(|s| &s.dsa.public),
+            if offline_authority.is_some() {
+                Some(&material.dsa.public)
+            } else {
+                signer.as_ref().map(|s| &s.dsa.public)
+            },
         )
         .unwrap_or_else(|reason| {
             tracing::error!(reason, "invalid key roles");
             std::process::exit(1);
         })
-        .unwrap_or_else(|| NodeIdentity::from_seed(material.dsa.seed()));
+        .unwrap_or_else(|| {
+            if offline_authority.is_some() {
+                tracing::error!("delegated restart requires independent transport");
+                std::process::exit(1);
+            }
+            NodeIdentity::from_seed(material.dsa.seed())
+        });
     if let Some(signer) = signer {
         if let Err(reason) = engine.stage_consensus_signer(signer.dsa) {
             tracing::error!(reason, "invalid staged signer");

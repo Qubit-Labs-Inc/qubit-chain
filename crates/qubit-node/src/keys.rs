@@ -11,6 +11,13 @@ pub enum KeyMode {
     /// Deterministic dev/test keys (`--dev-keys`). CI and local harnesses only.
     /// `validators` is the size of the dev set (`--dev-validators`, default 4).
     Dev { validators: usize },
+    /// Restart only. This mode has no authority secret path.
+    Delegated {
+        authority: qubit_network::NodeId,
+        signer: PathBuf,
+        validator_set: PathBuf,
+        genesis: Option<PathBuf>,
+    },
     /// Production: load/generate private key file + validator-set registry.
     File {
         require_existing: bool,
@@ -41,6 +48,8 @@ impl KeyMode {
 pub fn resolve_material(mode: &KeyMode, validator_id: u8) -> Result<ValidatorKeyMaterial, String> {
     match mode {
         KeyMode::Dev { .. } => Ok(ValidatorKeyMaterial::dev_derived(validator_id)),
+        KeyMode::Delegated { signer, .. } => ValidatorKeyMaterial::load(signer)
+            .map_err(|_| "cannot load delegated signer, check file and permissions".into()),
         KeyMode::File {
             key_file,
             require_existing,
@@ -62,11 +71,15 @@ pub fn resolve_material(mode: &KeyMode, validator_id: u8) -> Result<ValidatorKey
 pub fn load_external_set(mode: &KeyMode) -> Result<Option<ValidatorSetKeys>, String> {
     match mode {
         KeyMode::Dev { validators } => Ok(Some(ValidatorSetKeys::dev_derived_n(*validators))),
-        KeyMode::File {
+        KeyMode::Delegated {
+            genesis: Some(path),
+            ..
+        }
+        | KeyMode::File {
             genesis: Some(path),
             ..
         } => Ok(Some(load_genesis(path)?.validators)),
-        KeyMode::File { validator_set, .. } => {
+        KeyMode::Delegated { validator_set, .. } | KeyMode::File { validator_set, .. } => {
             if validator_set.exists() {
                 ValidatorSetKeys::load(validator_set)
                     .map(Some)
