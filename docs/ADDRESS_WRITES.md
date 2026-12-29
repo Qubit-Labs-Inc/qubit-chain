@@ -1,0 +1,87 @@
+# Address-keyed storage experiment
+
+This follows #44. It measures the cost of replacing the snapshot at a synthetic
+head. It does not time execution, voting, the block table, signing journal,
+state copies or a live validator. Keep these numbers separate from #42.
+
+## Reproduce
+
+On a disposable Linux machine, from the repository root, run
+
+    cargo test --locked --release -p qubit-storage --test address_writes
+    python3 scripts/address-writes.py samples.csv
+
+Use a fresh output name. The runner creates temporary databases under
+`target/address-writes`. Check the printed filesystem, CPU, memory and Rust
+version. Use a disk-backed filesystem and leave several GiB free. Do not
+benchmark on a serving validator. Try a spare machine with the same memory
+and storage limits as an operator before drawing capacity conclusions.
+
+## Comparison
+
+For each of 1,000, 100,000 and 1,000,000 starting rows, generate three
+deterministic account sets by hashing a seed and index into 32 bytes. Each
+trial starts a fresh process and redb file with a 32 MiB cache. Rotate the
+order across seeds (full/chunk/key, chunk/key/full, key/full/chunk).
+Discard one warm-up round in each process. Eight measured rounds per seed
+give 24 paired observations per scenario and size. These share caches within
+a trial. The p95 is the 23rd ordered observation, so read it as descriptive.
+
+Each round advances the head five times in the same order in all layouts.
+
+- Idle changes only the head.
+- Hot moves 32 units from one address to one other in 32 edits.
+- Dispersed makes 32 transfers touching 64 distinct addresses.
+- Insert funds a new recipient at a hash-distributed position.
+- Delete returns that balance and removes only that synthetic recipient.
+  This cancels the row growth and exercises shrink. It is not a rule for
+  removing accounts on chain. Deleting real nonce history can permit replay.
+
+All layouts use two-phase commit and reconstruct and decode the previous
+canonical snapshot inside the write transaction. All check its synthetic
+height and hash. Full replaces one value. Chunk compares 64 KiB slices and
+truncates obsolete tails. Key stores the prefix and suffix separately and
+maps the raw 32-byte address to the canonical 24-byte balance and nonce.
+Ordered iteration puts those rows back between the prefix and suffix. The
+split is specific to the schema 11 development fixture. We intentionally
+replace the dev account list with exactly N funded rows. The byte count
+therefore differs slightly from #44.
+
+This tests an optimistic keyed path. The fixture supplies the changed keys.
+It charges the binary search for each changed row but excludes discovering,
+sorting and deduplicating the change set. All modes exclude fixture edits and
+encoding the next snapshot. Real workloads also change non-account fields.
+The comparison cannot establish the cost of indexing those fields.
+
+## Read the output
+
+`samples.csv` holds each timed transaction. `samples.summary.csv` groups them
+by initial size, case and layout. Time starts before opening the write
+transaction and ends after commit. Rebuild measures ordered reads and byte
+reassembly. Decode includes parsing, checking the head and dropping the old
+snapshot. Both are included in total time. Paired columns give the median
+of each trial's time minus its matched control (same size, seed, round and
+case). Negative values mean faster. Do not subtract independent medians.
+
+Inserted bytes count value payload for the full and chunk controls, and the
+changed metadata plus key and value for keyed account writes. Removed key
+bytes are separate. Linux /proc/self/io read_bytes and write_bytes measure
+storage I/O attributed to the process around persistence. They include
+filesystem effects, can be zero on cached reads and do not measure device
+write amplification. VmHWM is peak resident memory in KiB through the
+measured loop, including setup and warm-up. It is repeated across a trial's
+rows. The summary reports the maximum of the three trials. Final recovery
+checks are outside that window.
+
+## Correctness boundary
+
+The normal test crosses a chunk boundary and checks exact bytes on every
+edit. Each benchmark verifies initial and warm-up states, aborts an insertion,
+reopens, checks canonical bytes and restored roots, then reapplies the edit.
+A separate test rejects a skipped head. This is synthetic replay only.
+
+Before any implementation change, test real signed block replay, malformed
+state, historical formats, migration, old readers, key rotation and state
+copies. Preserve nonce checks and commit state, block, metadata and journal
+atomically. Inject process failures and put limits on recovery. Never replace
+full validation with trust in an unauthenticated head.
