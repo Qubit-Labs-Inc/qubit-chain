@@ -209,6 +209,10 @@ fn print_checkpoint(args: &[String]) -> Result<(), String> {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.len() == 2 && matches!(args[1].as_str(), "--version" | "-V") {
+        println!("qubit-node {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if args.len() >= 2 && args[1] == "key" {
         if let Err(e) = keys::run_key_subcommand() {
             eprintln!("error: {e}");

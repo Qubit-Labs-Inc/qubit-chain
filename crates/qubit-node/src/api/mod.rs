@@ -141,6 +141,7 @@ impl Api {
         let supply = state.total_supply().map(Json::amount);
         let min_bond = state.min_bond().ok().map(Json::amount);
         Ok(object([
+            ("software_version", env!("CARGO_PKG_VERSION").into()),
             ("chain_id", Json::hex(state.chain_id())),
             (
                 "local_seat",

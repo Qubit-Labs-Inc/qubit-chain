@@ -10,7 +10,7 @@ You can run your tool beside any node. All nodes give the same answers for the b
 
 | Request | Returns |
 | --- | --- |
-| `GET /v1/status` | Chain id, latest block, epoch, fee and supply |
+| `GET /v1/status` | Software version (`software_version`), active protocol version (`protocol_version`), chain id, latest block, epoch, fee and supply |
 | `GET /v1/upgrades` | Finalized proposals, stake-weighted readiness and next protocol version |
 | `GET /v1/blocks?limit=20&before=51000` | Blocks, newest first. Both values are optional. `limit` is at most 50; `before` pages back from that height |
 | `GET /v1/blocks/<height>` | One block |
