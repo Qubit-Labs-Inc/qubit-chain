@@ -142,6 +142,13 @@ impl Api {
         let min_bond = state.min_bond().ok().map(Json::amount);
         Ok(object([
             ("chain_id", Json::hex(state.chain_id())),
+            (
+                "local_seat",
+                engine
+                    .is_member()
+                    .then_some(u64::from(engine.validator_id()))
+                    .into(),
+            ),
             ("height", height.into()),
             ("block_hash", Json::hex(&engine.last_finalized_hash())),
             ("oldest_block", oldest_block.into()),
@@ -222,6 +229,15 @@ impl Api {
             ("proposer", known(address_json).into()),
             ("proposer_id", known(id_json).into()),
             ("signatures", (block.commit_precommits.len() as u64).into()),
+            (
+                "signer_seats",
+                Json::list(
+                    block
+                        .commit_precommits
+                        .iter()
+                        .map(|v| u64::from(v.vote.validator).into()),
+                ),
+            ),
             (
                 "transactions",
                 Json::list(block.transactions.iter().map(transaction_json)),

@@ -129,3 +129,11 @@ V5-capable nodes also return `v5_approval` with the same fields as `v4_approval`
 ### V8 upgrade receipt
 
 `GET /v1/upgrades` includes `v8_approval` with the same fields as the v7 approval. It remains null until the first v8 block finalizes.
+
+### Local update checks
+
+`GET /v1/status` includes `local_seat`, the current local validator seat or
+null for a follower. Blocks expose `signer_seats` from the locally stored
+commit certificate. A missing signer in one certificate does not establish
+an outage. Compare seats only inside the same epoch. See the
+[opt-in updater](../deploy/update/README.md).

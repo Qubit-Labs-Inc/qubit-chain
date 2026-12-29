@@ -224,3 +224,5 @@ if any node is unreachable or reports halted, so it is usable in a cron/CI check
 - The validator-set file is required only for the **first** (genesis) start; it is
   then embedded in durable chain state and re-read from there on every restart, so
   it no longer needs manual backup discipline once a node has valid genesis.
+
+See [signed node updates](update/README.md) for the opt-in Linux testnet bundle and operator checks.
