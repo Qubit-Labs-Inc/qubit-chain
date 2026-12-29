@@ -22,7 +22,7 @@ jobs:
         run: |
           rustc -Vv
           lscpu
-          cargo test --locked --release -p qubit-storage --test snapshot_writes -- --include-ignored --nocapture --test-threads=1 | tee run.log
+          cargo test --locked --release -p qubit-storage --test snapshot_writes -- --ignored --nocapture --test-threads=1 | tee run.log
           echo 'rows,round,scenario,chunked,size,payload,ns' > samples.csv
           grep -oE 'sample,[0-9]+,[0-9]+,[a-z]+,[01],[0-9]+,[0-9]+,[0-9]+' run.log | cut -d, -f2- >> samples.csv
           python3 - <<'PY'
