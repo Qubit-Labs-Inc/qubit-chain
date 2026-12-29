@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "qubit-consensus"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "qubit-core",
  "qubit-crypto",
@@ -465,14 +465,14 @@ dependencies = [
 
 [[package]]
 name = "qubit-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "qubit-crypto",
 ]
 
 [[package]]
 name = "qubit-crypto"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "chacha20poly1305",
  "hkdf",
@@ -485,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "qubit-network"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "qubit-consensus",
  "qubit-core",
@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "qubit-node"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "qubit-consensus",
  "qubit-core",
@@ -508,7 +508,7 @@ dependencies = [
 
 [[package]]
 name = "qubit-storage"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "qubit-core",
  "qubit-crypto",

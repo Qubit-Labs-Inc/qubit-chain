@@ -107,7 +107,7 @@ The v4 proposal must name the SHA3-256 digest of the exact bytes of [v4.manifest
 
 The last v3 block includes ordinary epoch settlement and commits the schedule. It still uses snapshot schema 12 and root format 8. At the first v4 block the node checks the scheduled proposal, height, version and digest. On a working copy it replaces the completed round with a permanent approval record containing the proposal ID, release digest and first height. The migration leaves all other state intact. Normal block processing then continues. The resulting state uses schema 13 and root format 9.
 
-A node restarting from the last v3 block repeats the migration when it verifies the first v4 block. Later restarts check the saved approval against the schedule and embedded manifest. Future rounds can propose v5. **This build cannot execute v5.**
+A node restarting from the last v3 block repeats the migration when it verifies the first v4 block. Later restarts check the saved approval against the schedule and embedded manifest. Once v4 is active, validators can propose v5. Neither v4 nor v5 has a public activation height in this build.
 
 ### Repeat the mixed-binary rehearsal
 
@@ -120,3 +120,77 @@ python3 scripts/rehearse-v4.py
 The script builds #21 and HEAD in temporary directories. Both disposable builds use v2 at genesis and v3 at block 251 with 250-block epochs. It uses development keys and loopback ports 33000–33003, 34000–34003, 35000–35003 and 36000–36003. Keep those ports free. The temporary binaries and state are removed on exit.
 
 Four old processes start. Three restart one at a time on the new build and signal readiness. The fourth stays on v3 through block 750. The other three must finalize v4 blocks without it. The script checks the old validator's last block, balances after epoch settlement, a late upgrade using the same database, a second restart, and matching block hashes and state roots across the boundary. Normal consensus timeouts may delay individual blocks when the old proposer misses a turn.
+
+## V5 draft for validator names and block time
+
+V5 requires its own proposal under v4 with the SHA3-256 digest of [v5.manifest](../crates/qubit-core/src/state/v5.manifest). The first v5 block preserves the v4 approval, records the new approval, clears the completed round and initializes the name map and block time. Snapshot schema 14 and state root format 10 start here.
+
+### Set or change a name after activation
+
+Run on the validator's own host with its existing key file and local RPC address.
+
+```sh
+qubit-node wallet set-name --rpc "$RPC" --key-file "$KEY" --name North_1
+```
+
+A bonded, non-banned key can set its own name. The normal transaction fee comes from the liquid balance. No stake moves. Repeat the command with a different name to rename. An unchanged name is rejected. Labels are case-sensitive and contain 3–32 ASCII letters, digits, underscores, dots or hyphens. They can repeat across keys. The label follows the address through seat changes and disappears when the validator leaves the registry after withdrawal. Names are public and past values remain in block history.
+
+### Time rules
+
+A new proposal uses the proposer's Unix clock in milliseconds or the previous timestamp plus one millisecond, whichever is greater. The first v5 block starts a new time sequence. All v5 timestamps must be within UTC calendar years 2026–9999. Live validators refuse proposals over 30 seconds ahead of their own clocks. Keep clocks synchronized. A slow proposer can miss its turn and another validator can propose in a later round.
+
+Certified history replays using only the header and the previous time committed in state. Replay never compares historical blocks to the local clock. There is no limit on elapsed time after an outage. Time is approximate and can lag. Heights still control rewards, unlocks, epochs and upgrades.
+
+To exercise both transitions with disposable keys, run `python3 scripts/rehearse-v4.py --v5` from a committed checkout. The test registers the same label on two validators, renames one, restarts a node and compares timestamps, hashes and state roots across all four nodes.
+
+## V6 secondary asset ledger
+
+V6 has no preset activation height. It requires a proposal under v5 for the SHA3-256 digest of [v6.manifest](../crates/qubit-core/src/state/v6.manifest) and both stake-weighted readiness checks. A node lacking that release stops before executing the transition. No genesis change or chain ID change is required.
+
+The last v5 block still uses schema 14 and root format 10. The first v6 block records the approval, retains earlier approvals, clears the completed vote and initializes an empty ledger for ID 1. The transition itself leaves native accounts, validator metadata and stake intact. Ordinary block processing still runs. Schema 15 and root format 11 append the ledger after validator metadata. Both commit total minted, total burned and sorted nonzero balances. Restoring a snapshot checks that balances sum to minted minus burned.
+
+The new transaction uses tag 8. Its signed body contains a little-endian u32 asset ID, a 32-byte recipient and a positive little-endian u128 value. The native account supplies the nonce and pays fees in QBT. ID 0 and unknown IDs are invalid. A funded self-transfer charges the fee and consumes the nonce without moving assets.
+
+There is no initial allocation, issuance transaction or live minting rule. Transfers require an existing balance, so a newly migrated chain cannot yet make a successful transfer. The wallet command for funded test fixtures follows.
+
+```sh
+qubit-node wallet send-asset --asset-id 1 --to "$RECIPIENT" --value 25 --rpc "$RPC" --key-file "$KEY"
+```
+
+Run `python3 scripts/rehearse-v4.py --v6` from a committed checkout to exercise all three governed transitions with disposable keys. Run `cargo test --release -p qubit-core v6_` for funded in-memory transfers, replay and migration checks.
+
+## V7 signed liquidity operations
+
+This draft requires a separate proposal under v6, the digest of [v7.manifest](../crates/qubit-core/src/state/v7.manifest) and both readiness checks. No height is configured. V7 initializes an empty pool for native QBT and asset 1. It preserves existing balances, approvals and chain identity. It creates no secondary units, so an unissued secondary asset cannot supply liquidity.
+
+The v6 parent retains root format 11 and snapshot schema 15. Beginning with the activation block, root format 12 and schema 16 encode the pool before the secondary ledger. Native supply includes the native reserve. Secondary balances plus the secondary reserve must equal minted minus burned. Provider shares stay in the pool and cannot be transferred.
+
+Tag 9 selects this fixed pair. The signed action byte and all parameters follow the tag. Amounts use little-endian u128 base units. The nonce and fee rules remain native. The sender must cover the fee before settlement, including withdrawals. Rejection consumes neither funds nor nonce.
+
+| Action | Signed fields in order | Settlement |
+| --- | --- | --- |
+| 0 deposit | Maximum native, maximum secondary, minimum shares | Takes only the required proportional amounts, rounded up. Initial shares are the floor of the geometric mean, with 1,000 permanently locked. |
+| 1 withdraw | Share count, minimum native, minimum secondary | Burns the signer's shares and rounds both payouts down. |
+| 2 swap | Input byte (0 native, 1 secondary), input amount, minimum output, inclusive u64 deadline height | Output rounds down. The reserve product cannot decrease. This draft charges zero swap fee. |
+
+The wallet requires explicit bounds. Examples for a funded development chain follow. Use a current block height to derive the deadline.
+
+```sh
+qubit-node wallet add-liquidity --rpc "$RPC" --key-file "$KEY" --max-native 100000 --max-secondary 100000 --min-shares 99000
+qubit-node wallet swap --rpc "$RPC" --key-file "$KEY" --input native --amount 10000 --min-out 9090 --deadline "$HEIGHT"
+qubit-node wallet remove-liquidity --rpc "$RPC" --key-file "$KEY" --shares 1000 --min-native 1000 --min-secondary 900
+```
+
+Run `python3 scripts/rehearse-v4.py --v7` with full Git history on Linux. It builds disposable v3, v6 and v7 binaries, accelerates epochs and gives one development account a synthetic balance in both v6-capable builds. The default run updates all four validators before v7. Each restarted validator must propose a new block that a peer also finalizes before the next restart. The run checks continuity of finalized blocks, both swap directions, withdrawal, fees, restart and agreement on state roots.
+
+Add `--lag-v6` to keep one validator on v6 across the boundary. It must stop at the v6 parent, then catch up after updating. Having quorum allows progress but does not guarantee regular block intervals. Repeated selection of a missing proposer can cause a long pause. Check finalized heights and actual participation before restarting another validator. Never deploy these test builds or use production keys.
+
+## V8 proposer retries
+
+V8 requires a v7 proposal naming the digest of [v8.manifest](../crates/qubit-core/src/state/v8.manifest), followed by the usual two stake checks. No activation height is configured. The first v8 block records the approval in schema 17 and state root format 13. It preserves the existing validator set, accounts, assets and pool. Older snapshots and blocks retain their original formats and proposer rules.
+
+At each height, the original stake-weighted draw selects the first proposer. For the next draw, set the previous winner's selection weight to zero in a temporary copy. Use the existing proposer hash with the zero-based draw index as its round argument and reduce the draw modulo the remaining power. Repeat until every positive-power seat appears once. Round r uses entry r modulo the order length. Votes always carry their original weight.
+
+Nodes derive the same order even if they disagree about connectivity, restart, or jump ahead several rounds. The order is cached only for the current height. Normal round-zero proposals avoid building it. A retry builds at most 256 entries. Quorum, locks, round timeouts and timeout growth are unchanged.
+
+Run `python3 scripts/rehearse-v4.py --v8` with full Git history on Linux. The local fixture uses 150-block epochs to put the upgrade at 2251. One validator stops at 2250. At 2252 the old draw selected its seat in three consecutive rounds. V8 must use seat 1 for the first retry. The rehearsal measures the timestamp gap, upgrades the lagging node, restarts another and compares the finalized chain and roots. Local timings do not predict a public network deadline. Multiple offline seats, slow messages and loss of quorum can still delay finality.

@@ -110,6 +110,19 @@ impl Api {
         let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
         match parts.as_slice() {
             ["v1", "status"] => self.status(),
+            ["v1", "pool"] => {
+                let engine = self.consensus.lock().unwrap();
+                let pool = engine
+                    .state()
+                    .liquidity_pool()
+                    .ok_or(Failure::NotFound("pool not active"))?;
+                let r = pool.reserves();
+                Ok(object([
+                    ("native", Json::amount(r.native)),
+                    ("secondary", Json::amount(r.secondary)),
+                    ("total_shares", Json::amount(pool.total_shares())),
+                ]))
+            }
             ["v1", "upgrades"] => Ok(self.upgrades()),
             ["v1", "blocks"] => self.blocks(query),
             ["v1", "blocks", height] => self.block(height),
@@ -128,7 +141,15 @@ impl Api {
         let supply = state.total_supply().map(Json::amount);
         let min_bond = state.min_bond().ok().map(Json::amount);
         Ok(object([
+            ("software_version", env!("CARGO_PKG_VERSION").into()),
             ("chain_id", Json::hex(state.chain_id())),
+            (
+                "local_seat",
+                engine
+                    .is_member()
+                    .then_some(u64::from(engine.validator_id()))
+                    .into(),
+            ),
             ("height", height.into()),
             ("block_hash", Json::hex(&engine.last_finalized_hash())),
             ("oldest_block", oldest_block.into()),
@@ -150,7 +171,9 @@ impl Api {
     /// Newest first, so an explorer's front page is one request.
     fn blocks(&self, query: &str) -> Result<Json, Failure> {
         let mut limit = DEFAULT_BLOCKS;
-        let mut newest = self.consensus.lock().unwrap().finalized_height();
+        // Consensus can advance while persistence is still writing the tip.
+        // Start at the newest block we can actually return to the explorer.
+        let mut newest = self.store.durable_height()?.unwrap_or(0);
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             let value: u64 = value
@@ -194,6 +217,12 @@ impl Api {
         let known = |json: fn(&ValidatorKey) -> Json| proposer.as_ref().map(json);
         object([
             ("height", header.height.into()),
+            (
+                "timestamp",
+                (header.protocol_version >= qubit_core::state::upgrades::V5)
+                    .then_some(header.timestamp)
+                    .into(),
+            ),
             ("hash", Json::hex(&block.hash())),
             ("parent_hash", Json::hex(&header.prev_hash)),
             ("state_root", Json::hex(&header.state_root)),
@@ -201,6 +230,15 @@ impl Api {
             ("proposer", known(address_json).into()),
             ("proposer_id", known(id_json).into()),
             ("signatures", (block.commit_precommits.len() as u64).into()),
+            (
+                "signer_seats",
+                Json::list(
+                    block
+                        .commit_precommits
+                        .iter()
+                        .map(|v| u64::from(v.vote.validator).into()),
+                ),
+            ),
             (
                 "transactions",
                 Json::list(block.transactions.iter().map(transaction_json)),
@@ -239,26 +277,26 @@ impl Api {
                 ),
             ])
         }));
+        let approval = |a: &qubit_core::state::upgrades::Approval| {
+            object([
+                ("proposal", Json::hex(&a.proposal)),
+                ("release", Json::hex(&a.release)),
+                ("first", a.first.into()),
+            ])
+        };
         let accepting = (qubit_core::state::upgrades::GOVERNANCE_VERSION
-            ..=qubit_core::state::upgrades::V4)
+            ..=qubit_core::state::upgrades::V8)
             .contains(&version)
             && u.scheduled.is_none();
         object([
             ("height", height.into()),
             ("next_version", u64::from(version).into()),
             ("v3_activation", state.live_activation().into()),
-            (
-                "v4_approval",
-                u.v4.as_ref()
-                    .map(|a| {
-                        object([
-                            ("proposal", Json::hex(&a.proposal)),
-                            ("release", Json::hex(&a.release)),
-                            ("first", a.first.into()),
-                        ])
-                    })
-                    .into(),
-            ),
+            ("v4_approval", u.v4.as_ref().map(approval).into()),
+            ("v8_approval", u.v8.as_ref().map(approval).into()),
+            ("v7_approval", u.v7.as_ref().map(approval).into()),
+            ("v6_approval", u.v6.as_ref().map(approval).into()),
+            ("v5_approval", u.v5.as_ref().map(approval).into()),
             ("upgrade_required", (!state.supports_height(next)).into()),
             (
                 "proposal_target",
@@ -295,6 +333,7 @@ impl Api {
             };
             object([
                 ("id", id_json(key)),
+                ("name", state.validator_name(key).into()),
                 ("address", address_json(key)),
                 ("status", status.into()),
                 ("seat", seat.map(|s| s as u64).into()),
@@ -318,11 +357,32 @@ impl Api {
             .account(&address)
             .cloned()
             .unwrap_or_default();
-        Ok(object([
+        let fields = [
             ("address", Json::hex(&address.0)),
             ("balance", Json::amount(account.balance)),
             ("nonce", account.nonce.into()),
-        ]))
+        ];
+        // Keep account responses identical across a rolling upgrade.
+        if let Some(value) = engine.state().asset_balance(1, address) {
+            let [owner, native, nonce] = fields;
+            if let Some(pool) = engine.state().liquidity_pool() {
+                return Ok(object([
+                    owner,
+                    native,
+                    nonce,
+                    ("asset_balances", object([("1", Json::amount(value))])),
+                    ("pool_shares", Json::amount(pool.shares_of(address))),
+                ]));
+            }
+            Ok(object([
+                owner,
+                native,
+                nonce,
+                ("asset_balances", object([("1", Json::amount(value))])),
+            ]))
+        } else {
+            Ok(object(fields))
+        }
     }
 }
 
@@ -351,11 +411,25 @@ fn id_json(key: &ValidatorKey) -> Json {
 
 fn transaction_json(signed: &SignedTransaction) -> Json {
     let tx = &signed.tx;
+    use qubit_core::pool::{Action, Input};
     let (kind, to, amount) = match &tx.body {
+        TxBody::Pool(action) => (
+            match action {
+                Action::Deposit { .. } => "add_liquidity",
+                Action::Withdraw { .. } => "remove_liquidity",
+                Action::Swap { .. } => "swap",
+            },
+            None,
+            None,
+        ),
+        TxBody::AssetTransfer {
+            recipient, value, ..
+        } => ("asset_transfer", Some(recipient), Some(*value)),
         TxBody::Transfer { recipient, value } => ("transfer", Some(recipient), Some(*value)),
         TxBody::Bond { amount, .. } => ("bond", None, Some(*amount)),
         TxBody::BeginUnbond { amount } => ("unbond", None, Some(*amount)),
         TxBody::Unjail => ("unjail", None, None),
+        TxBody::SetValidatorName { .. } => ("set_validator_name", None, None),
         TxBody::ProposeUpgrade { .. } => ("propose_upgrade", None, None),
         TxBody::UpgradeReady { .. } => ("upgrade_ready", None, None),
         TxBody::WithdrawReadiness { .. } => ("withdraw_readiness", None, None),
@@ -381,6 +455,54 @@ fn transaction_json(signed: &SignedTransaction) -> Json {
             },
         ),
         ("type", kind.into()),
+        (
+            "pool",
+            match &tx.body {
+                TxBody::Pool(Action::Deposit { limits, min_shares }) => object([
+                    ("max_native", Json::amount(limits.native)),
+                    ("max_secondary", Json::amount(limits.secondary)),
+                    ("min_shares", Json::amount(*min_shares)),
+                ]),
+                TxBody::Pool(Action::Withdraw { shares, minimum }) => object([
+                    ("shares", Json::amount(*shares)),
+                    ("min_native", Json::amount(minimum.native)),
+                    ("min_secondary", Json::amount(minimum.secondary)),
+                ]),
+                TxBody::Pool(Action::Swap {
+                    input,
+                    amount,
+                    min_out,
+                    deadline,
+                }) => object([
+                    (
+                        "input",
+                        match input {
+                            Input::Native => "native",
+                            Input::Secondary => "secondary",
+                        }
+                        .into(),
+                    ),
+                    ("amount", Json::amount(*amount)),
+                    ("min_out", Json::amount(*min_out)),
+                    ("deadline", (*deadline).into()),
+                ]),
+                _ => Json::null(),
+            },
+        ),
+        (
+            "asset_id",
+            match &tx.body {
+                TxBody::AssetTransfer { asset_id, .. } => u64::from(*asset_id).into(),
+                _ => Json::null(),
+            },
+        ),
+        (
+            "name",
+            match &tx.body {
+                TxBody::SetValidatorName { name } => name.as_str().into(),
+                _ => Json::null(),
+            },
+        ),
         ("from", address_json(&tx.sender)),
         ("to", to.map(|a| Json::hex(&a.0)).into()),
         ("amount", amount.map(Json::amount).into()),

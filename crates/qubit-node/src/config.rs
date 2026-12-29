@@ -405,6 +405,7 @@ pub fn print_node_help() {
          Usage:\n  \
          qubit-node --id <N> --listen <addr> [--rpc <addr>] \
          --bootstrap-peers <id@addr,...>\n  \
+         qubit-node --version\n  \
          qubit-node wallet <subcommand> [options]\n\n\
          Node options:\n  \
          --id              Validator index in the validator set\n  \

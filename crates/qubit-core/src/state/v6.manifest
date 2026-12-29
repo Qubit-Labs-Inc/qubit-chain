@@ -1,0 +1,9 @@
+qubit/protocol/6
+parent=5
+snapshot=15
+state-root=11
+approval-flag=8
+transfer=tag8-asset-id-u32le-recipient32-value-u128le-positive
+ledger=slot1-minted-u128le-burned-u128le-count-u64le-sorted-address32-positive-u128le
+migration=empty-no-issuance
+fees-and-nonce=native

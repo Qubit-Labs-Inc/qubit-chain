@@ -48,6 +48,8 @@ fn it_answers_with_the_documented_fields() {
     let (addr, dir) = start("fields");
     let (code, status) = request(addr, "GET /v1/status");
     assert_eq!(code, 200);
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(status.contains(&format!(r#""software_version":"{version}""#)));
     for field in ["\"chain_id\":\"", "\"height\":0", "\"oldest_block\":0"] {
         assert!(status.contains(field), "{field} missing from {status}");
     }
@@ -67,6 +69,9 @@ fn it_answers_with_the_documented_fields() {
     let (code, block) = request(addr, "GET /v1/blocks/0");
     assert_eq!(code, 200);
     assert!(block.contains("\"proposer\":null,"), "{block}");
+    assert!(block.contains(r#""timestamp":null"#));
+    let (_, latest) = request(addr, "GET /v1/blocks?limit=1");
+    assert_eq!(latest, format!("{{\"blocks\":[{block}]}}"));
     let (_, page) = request(addr, "GET /v1/blocks?limit=5&before=1");
     assert_eq!(page, format!("{{\"blocks\":[{block}]}}"));
 

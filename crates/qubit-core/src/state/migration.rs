@@ -3,7 +3,10 @@
 //! in snapshots records the transition only once that block has executed.
 use super::{CoreError, ProtocolSchedule, StateMachine, STAKING_VERSION};
 
-use super::upgrades::{v4_release, Approval, Upgrades, GOVERNANCE_VERSION as LIVE_VERSION, V4};
+use super::upgrades::{
+    v4_release, v5_release, v6_release, v7_release, v8_release, Approval, Upgrades,
+    GOVERNANCE_VERSION as LIVE_VERSION, V4, V5, V6, V7, V8,
+};
 const TESTNET_ID: [u8; 32] = [
     0xaf, 0x0b, 0x09, 0xbe, 0xeb, 0xb1, 0x56, 0x7b, 0xc3, 0x3b, 0xc6, 0x88, 0x0b, 0x0d, 0xbb, 0x0f,
     0x8a, 0x59, 0x50, 0xc0, 0x63, 0xe7, 0x30, 0x3d, 0x51, 0xe6, 0x8d, 0xdd, 0xa0, 0x8d, 0x2f, 0xdc,
@@ -43,10 +46,23 @@ impl StateMachine {
                 }
                 return match self.protocol_version_at(height) {
                     LIVE_VERSION => true,
-                    V4 => self.upgrades.v4.as_ref().map_or_else(
-                        || self.pending_v4(height).is_some(),
-                        |a| a.release == v4_release() && height >= a.first,
-                    ),
+                    version @ (V4 | V5 | V6 | V7 | V8) => {
+                        let (receipt, digest) = if version == V4 {
+                            (&self.upgrades.v4, v4_release())
+                        } else if version == V5 {
+                            (&self.upgrades.v5, v5_release())
+                        } else if version == V6 {
+                            (&self.upgrades.v6, v6_release())
+                        } else if version == V7 {
+                            (&self.upgrades.v7, v7_release())
+                        } else {
+                            (&self.upgrades.v8, v8_release())
+                        };
+                        receipt.as_ref().map_or_else(
+                            || self.pending_release(height, version, digest).is_some(),
+                            |a| a.release == digest && height >= a.first,
+                        )
+                    }
                     _ => false,
                 };
             }
@@ -55,13 +71,13 @@ impl StateMachine {
     }
 
     // A version number alone cannot distinguish competing releases.
-    fn pending_v4(&self, height: u64) -> Option<Approval> {
+    fn pending_release(&self, height: u64, version: u32, digest: [u8; 32]) -> Option<Approval> {
         let proposal = self.upgrades.scheduled?;
         let p = self.upgrades.proposals.get(&proposal)?;
-        (p.version == V4
+        (p.version == version
             && p.first == height
-            && p.release == v4_release()
-            && self.protocol.activations().last() == Some(&(height, V4)))
+            && p.release == digest
+            && self.protocol.activations().last() == Some(&(height, version)))
         .then_some(Approval {
             proposal,
             release: p.release,
@@ -89,15 +105,25 @@ impl StateMachine {
         } else if self.upgrades != Upgrades::default() {
             return Err(CoreError::InvalidEncoding);
         }
-        if let Some(a) = &self.upgrades.v4 {
-            if a.first <= first
-                || a.first > finalized
-                || !self.valid_activation(a.first)
-                || a.release != v4_release()
-            {
-                return Err(CoreError::InvalidEncoding);
+        for (receipt, version, digest) in [
+            (&self.upgrades.v4, V4, v4_release as fn() -> [u8; 32]),
+            (&self.upgrades.v5, V5, v5_release),
+            (&self.upgrades.v6, V6, v6_release),
+            (&self.upgrades.v7, V7, v7_release),
+            (&self.upgrades.v8, V8, v8_release),
+        ] {
+            if let Some(a) = receipt {
+                let &(prior, parent) = expected.last().unwrap();
+                if parent + 1 != version
+                    || a.first <= prior
+                    || a.first > finalized
+                    || !self.valid_activation(a.first)
+                    || a.release != digest()
+                {
+                    return Err(CoreError::InvalidEncoding);
+                }
+                expected.push((a.first, version));
             }
-            expected.push((a.first, V4));
         }
         if let Some(id) = self.upgrades.scheduled {
             let p = self
@@ -133,15 +159,42 @@ impl StateMachine {
             self.protocol =
                 ProtocolSchedule::new(vec![(0, STAKING_VERSION), (first, LIVE_VERSION)])
                     .map_err(|_| CoreError::InvalidEncoding)?;
-        } else if self.protocol_version_at(height) == V4 && self.upgrades.v4.is_none() {
-            let approval = self.pending_v4(height).ok_or(CoreError::UpgradeRequired {
-                height,
-                version: V4,
-            })?;
-            self.upgrades = Upgrades {
-                v4: Some(approval),
-                ..Upgrades::default()
+        } else {
+            let version = self.protocol_version_at(height);
+            let digest = match version {
+                V4 if self.upgrades.v4.is_none() => v4_release(),
+                V5 if self.upgrades.v5.is_none() => v5_release(),
+                V6 if self.upgrades.v6.is_none() => v6_release(),
+                V7 if self.upgrades.v7.is_none() => v7_release(),
+                V8 if self.upgrades.v8.is_none() => v8_release(),
+                _ => return Ok(()),
             };
+            let approval = self
+                .pending_release(height, version, digest)
+                .ok_or(CoreError::UpgradeRequired { height, version })?;
+            let mut next = Upgrades {
+                v4: self.upgrades.v4.take(),
+                v5: self.upgrades.v5.take(),
+                v6: self.upgrades.v6.take(),
+                v7: self.upgrades.v7.take(),
+                ..Default::default()
+            };
+            match version {
+                V4 => next.v4 = Some(approval),
+                V5 => next.v5 = Some(approval),
+                V6 => {
+                    // Commit an empty ledger without moving native funds.
+                    self.assets = Default::default();
+                    next.v6 = Some(approval);
+                }
+                V7 => {
+                    self.pool = Default::default();
+                    next.v7 = Some(approval);
+                }
+                V8 => next.v8 = Some(approval),
+                _ => unreachable!(),
+            }
+            self.upgrades = next;
         }
         Ok(())
     }

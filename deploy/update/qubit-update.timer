@@ -1,0 +1,10 @@
+[Unit]
+Description=Poll for signed Qubit node releases
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=25s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

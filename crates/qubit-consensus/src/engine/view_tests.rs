@@ -179,3 +179,42 @@ fn proposers_are_drawn_by_weight_under_staking_and_take_turns_before() {
     old.start_height(3);
     assert_eq!(old.proposer_now(), (3 % 4) as ValidatorId);
 }
+
+#[test]
+fn v8_retries_are_deterministic_across_round_jumps_and_view_changes() {
+    let first = set_of(5, &[(0, 100_000), (1, 100_000), (2, 100_000), (3, 100_000)]);
+    let second = set_of(2253, &[(0, 100_000), (1, 250_000), (3, 250_000)]);
+    let state = staking_state(vec![first, second])
+        .with_protocol_schedule(ProtocolSchedule::new(vec![(0, 2), (2252, 8)]).unwrap());
+    let mut engine = engine_for(0, state);
+    // Exercise selection directly, without authorizing a dev-chain release.
+    engine.height = 2251;
+    engine.refresh_view();
+    let chain = *engine.state.chain_id();
+    for r in 0..8 {
+        assert_eq!(
+            engine.proposer_for(2251, r),
+            engine.view.weighted_proposer(&chain, 2251, r)
+        );
+    }
+    engine.height = 2252;
+    engine.refresh_view();
+    assert_eq!(engine.proposer_for(2252, 0), 2);
+    assert!(engine.retry_order.get().is_none());
+    assert_eq!(engine.proposer_for(2252, u32::MAX), 3);
+    let expected = [2, 1, 0, 3];
+    for r in 0..12 {
+        assert_eq!(engine.proposer_for(2252, r), expected[r as usize % 4]);
+    }
+    engine.absent_validators.insert(1);
+    assert_eq!(engine.proposer_for(2252, 1), 1);
+    assert_eq!(engine.effective_quorum(), 266_667);
+    engine.height = 2253;
+    engine.refresh_view();
+    assert!(engine.retry_order.get().is_none());
+    let next = engine.view.proposer_order(&chain, 2253);
+    assert_eq!(next.len(), 3);
+    for r in 0..9 {
+        assert_eq!(engine.proposer_for(2253, r), next[r as usize % 3]);
+    }
+}

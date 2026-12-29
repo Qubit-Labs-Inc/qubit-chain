@@ -30,6 +30,9 @@ impl StateMachine {
         }
         let state = Self::from_snapshot(validator_set, snapshot)?;
         state.validate_upgrade_history(checkpoint.height)?;
+        if state.upgrades.v5.is_some() && block.header.timestamp != state.last_timestamp_ms() {
+            return Err(CoreError::InvalidTimestamp);
+        }
         let got = state.state_root();
         if got != block.header.state_root {
             return Err(CoreError::InvalidStateRoot {

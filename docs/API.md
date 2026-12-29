@@ -4,13 +4,13 @@ Every node serves a small read-only JSON API over HTTP, for explorers, dashboard
 
 By default it listens on `127.0.0.1` at the RPC port plus 2000, so `http://127.0.0.1:12400` on a normal testnet node. Only programs on that machine can reach it. To offer it to others, put it behind your own web server, or start the node with `--api-addr 0.0.0.0:12400` and open the port. One address may hold 8 connections at a time.
 
-You can run your tool beside any node. All nodes give the same answers for the blocks they still have.
+You can run your tool beside any node. Block data agrees across synced nodes. Software version and local seat describe the responding node.
 
 ## Endpoints
 
 | Request | Returns |
 | --- | --- |
-| `GET /v1/status` | Chain id, latest block, epoch, fee and supply |
+| `GET /v1/status` | Software version (`software_version`), active protocol version (`protocol_version`), chain id, latest block, epoch, fee and supply |
 | `GET /v1/upgrades` | Finalized proposals, stake-weighted readiness and next protocol version |
 | `GET /v1/blocks?limit=20&before=51000` | Blocks, newest first. Both values are optional. `limit` is at most 50; `before` pages back from that height |
 | `GET /v1/blocks/<height>` | One block |
@@ -23,6 +23,7 @@ Every block returned is final. There are no reorganizations, so you never need t
 
 ```json
 {
+  "software_version": "0.3.0",
   "chain_id": "af0b09be...",
   "height": 51597,
   "block_hash": "...",
@@ -41,6 +42,7 @@ Every block returned is final. There are no reorganizations, so you never need t
 ```json
 {
   "height": 50683,
+  "timestamp": null,
   "hash": "...",
   "parent_hash": "...",
   "state_root": "...",
@@ -63,13 +65,14 @@ Every block returned is final. There are no reorganizations, so you never need t
 }
 ```
 
-`type` is `transfer`, `bond`, `unbond` or `unjail`. `to` is null except for transfers, and `amount` is null for `unjail`.
+Transactions include transfers, staking operations, upgrades and, from v5, `set_validator_name`. Only transfers have a `to`. Only transfers, bonds and unbonds have an `amount`. A naming transaction carries the new `name`. Other transactions return null in that field.
 
 ### Validator
 
 ```json
 {
   "id": "40f18cd550f1b7e8",
+  "name": null,
   "address": "...",
   "status": "active",
   "seat": 1,
@@ -83,6 +86,8 @@ Every block returned is final. There are no reorganizations, so you never need t
 
 `status` is `active`, `pending` (bonded, waiting for the next epoch), `jailed` or `banned`. `seat` is null unless active. `missed_blocks` counts the current epoch.
 
+The optional `name` is the current validator label. Unnamed validators return null. Two keys can use the same label. Always show the ID or address with it. To display old names at a historical height, index the naming transactions.
+
 ### Errors
 
 A failed request returns `{"error": "<reason>"}` with code 400 (bad request), 404 (not found) or 500.
@@ -92,8 +97,8 @@ A failed request returns `{"error": "<reason>"}` with code 400 (bad request), 40
 - **Amounts are text, in base units.** One QBT is 10^18 base units. Use a big-integer type; a JavaScript number will round them.
 - **Save the blocks you read.** Nodes delete blocks older than about 50,000. `oldest_block` is how far back this node can go. For a full history, start early and keep your own copy, or run your node with `--keep-blocks all` (it keeps what it still has and everything after).
 - **Save the proposer too.** A block stores only a seat number, and seats are renumbered every epoch. The node can name the proposer for the current epoch and the one before; for older blocks `proposer` is null.
-- **Identify validators by `address` or `id`, never by `seat`** or by the `--id` number a node was started with.
-- **Blocks carry no clock time.** Record when you first saw a block. They come about every 5 to 6 seconds.
+- **Identify validators by `address` or `id`, never by `name` or `seat`** or by the `--id` number a node was started with.
+- Both block endpoints return `timestamp` as Unix milliseconds from v5 onward. Earlier blocks return null. Do not interpret a historical height as a date. The timestamp estimates proposal time, which may differ from finalization time.
 - **There is no search by transaction hash or address history.** Build that index from the blocks.
 - **The testnet may be reset.** If `chain_id` changes, start over.
 
@@ -106,3 +111,30 @@ The target is null before v3 and while a winner is pending. Each proposal has an
 Block transactions can have type `propose_upgrade`, `upgrade_ready` or `withdraw_readiness`. Their `upgrade` object contains the release, version and first height for proposals, or the proposal ID for signals and withdrawals. Other transactions return null for this field. See [upgrade rules](UPGRADES.md).
 
 On v4-capable builds, `v4_approval` is null until the first v4 block finalizes. Afterward it contains `proposal` (the approved transaction hash), `release` (the protocol manifest digest) and `first` (the activation height). It survives subsequent rounds. A mismatched manifest sets `upgrade_required` even when the node recognizes the version number.
+
+V5-capable nodes also return `v5_approval` with the same fields as `v4_approval`. It stays null until the first v5 block finalizes.
+
+### V6 asset fields
+
+- `GET /v1/upgrades` includes `v6_approval`, null until the transition finalizes.
+- After activation, `GET /v1/accounts/<address>` adds `asset_balances`, keyed by decimal asset ID. Values are base-unit strings. An empty ledger returns `{"1":"0"}`. The existing `balance` field remains native QBT.
+- Block transactions of type `asset_transfer` have a numeric `asset_id`, a recipient in `to` and a base-unit string in `amount`. Other types have a null `asset_id`.
+
+### V7 pool fields
+
+- `GET /v1/upgrades` includes `v7_approval`, null until the transition finalizes.
+- `GET /v1/pool` returns 404 before activation. After activation, `native`, `secondary` and `total_shares` are decimal base-unit strings. The share total includes the permanent lock.
+- After activation, account responses include `pool_shares` as a decimal string.
+- Block transactions of type `add_liquidity`, `remove_liquidity` and `swap` expose the signed request under `pool`. Deposit fields are `max_native`, `max_secondary` and `min_shares`. Withdrawal fields are `shares`, `min_native` and `min_secondary`. Swap fields are `input` (native or secondary), `amount`, `min_out` and numeric `deadline`. Limits describe what the signer authorized. Actual settlement depends on reserves at execution.
+
+### V8 upgrade receipt
+
+`GET /v1/upgrades` includes `v8_approval` with the same fields as the v7 approval. It remains null until the first v8 block finalizes.
+
+### Local update checks
+
+`GET /v1/status` includes `local_seat`, the current local validator seat or
+null for a follower. Blocks expose `signer_seats` from the locally stored
+commit certificate. A missing signer in one certificate does not establish
+an outage. Compare seats only inside the same epoch. See the
+[opt-in updater](../deploy/update/README.md).
