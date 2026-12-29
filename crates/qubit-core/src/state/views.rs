@@ -74,7 +74,11 @@ impl StateMachine {
             .iter()
             .rev()
             .take(2)
-            .flat_map(|set| set.members.iter().map(|m| m.key))
+            .flat_map(|set| {
+                set.members
+                    .iter()
+                    .map(move |m| self.rotations.signer(&m.key, set.start_height))
+            })
             .collect();
         keys.sort_unstable();
         keys.dedup();
@@ -86,7 +90,11 @@ impl StateMachine {
             return None;
         }
         let set = self.active_set_at(height)?;
-        let keys = set.members.iter().map(|m| DsaPublicKey(m.key)).collect();
+        let keys = set
+            .members
+            .iter()
+            .map(|m| DsaPublicKey(self.rotations.signer(&m.key, height)))
+            .collect();
         let powers = set.members.iter().map(|m| m.power).collect();
         Some(ValidatorView::from_parts(keys, powers))
     }

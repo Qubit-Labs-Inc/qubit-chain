@@ -43,7 +43,7 @@ fn bonded_state(stakes: &[(usize, Amount)]) -> (StateMachine, Vec<DsaKeypair>) {
     (sm, kps)
 }
 
-fn block_at(height: u64) -> Block {
+pub(super) fn block_at(height: u64) -> Block {
     Block {
         header: BlockHeader {
             protocol_version: 2,
@@ -63,7 +63,7 @@ fn block_at(height: u64) -> Block {
 
 /// Sign precommits for `block` from the given keypairs, numbering each by its
 /// place in `view`.
-fn certify(sm: &StateMachine, block: &mut Block, signers: &[&DsaKeypair]) {
+pub(super) fn certify(sm: &StateMachine, block: &mut Block, signers: &[&DsaKeypair]) {
     let view = sm.view_at(block.header.height);
     let mut mask = ValidatorBitmap::empty(view.len());
     block.commit_precommits.clear();
@@ -381,4 +381,4 @@ fn live_upgrade_is_atomic_and_replays_across_the_epoch() {
         parent = block;
     }
 }
-mod rotation;
+pub(super) mod rotation;

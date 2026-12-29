@@ -103,6 +103,7 @@ pub struct StateMachine {
     /// Which rule set applies at which height.
     protocol: ProtocolSchedule,
     upgrades: Upgrades,
+    rotations: rotations::RotationPlan,
     pool: crate::pool::Pool,
     assets: assets::Secondary,
     metadata: metadata::Metadata,
@@ -143,6 +144,7 @@ impl StateMachine {
             chain_id: derive_chain_id(network, &validator_set),
             protocol: ProtocolSchedule::default(),
             upgrades: Upgrades::default(),
+            rotations: Default::default(),
             pool: Default::default(),
             assets: Default::default(),
             metadata: Default::default(),
@@ -272,6 +274,12 @@ impl StateMachine {
         height: u64,
     ) -> Result<(), CoreError> {
         if self.protocol_version_at(height) >= STAKING_VERSION {
+            if self.upgrades.v9.is_some() {
+                return self
+                    .rotations
+                    .evidence_owner(self, evidence, height)
+                    .map(|_| ());
+            }
             evidence.verify_signer(&self.chain_id)
         } else {
             evidence.verify(&self.chain_id, &self.validator_set)
@@ -553,6 +561,10 @@ impl StateMachine {
         evidence: &EquivocationEvidence,
         height: u64,
     ) -> Result<(), CoreError> {
+        if self.upgrades.v9.is_some() {
+            let owner = self.rotations.evidence_owner(self, evidence, height)?;
+            return self.penalize_authority(evidence, &owner);
+        }
         evidence.verify_signer(&self.chain_id)?;
         if evidence.vote_a.vote.height >= height {
             return Err(CoreError::InvalidEvidence(
@@ -957,7 +969,7 @@ impl StateMachine {
         let key = &signed.tx.sender;
         match &signed.tx.body {
             TxBody::Pool(action) => {
-                if !(upgrades::V7..=upgrades::V8).contains(&ctx.protocol_version)
+                if !(upgrades::V7..=upgrades::V9).contains(&ctx.protocol_version)
                     || self.protocol_version_at(ctx.height) != ctx.protocol_version
                     || self.upgrades.v7.is_none()
                 {
@@ -991,6 +1003,9 @@ impl StateMachine {
                 }
             }
             TxBody::Bond { kem_key, amount } => {
+                if self.rotations.blocks_bond(key, &self.registry) {
+                    return Err(CoreError::InvalidUpgrade("reserved consensus signer"));
+                }
                 self.registry
                     .check_bond(key, kem_key, *amount, self.min_bond()?)?;
             }
@@ -1002,7 +1017,7 @@ impl StateMachine {
             TxBody::AssetTransfer {
                 asset_id, value, ..
             } => {
-                if !(upgrades::V6..=upgrades::V8).contains(&ctx.protocol_version)
+                if !(upgrades::V6..=upgrades::V9).contains(&ctx.protocol_version)
                     || self.protocol_version_at(ctx.height) != ctx.protocol_version
                     || self.upgrades.v6.is_none()
                     || *asset_id != assets::SECONDARY_ID
@@ -1021,7 +1036,20 @@ impl StateMachine {
                 }
             }
             TxBody::RotateSigner { .. } => {
-                return Err(CoreError::InvalidUpgrade("signer rotation is inactive"))
+                if self.upgrades.v9.is_none()
+                    || ctx.protocol_version != upgrades::V9
+                    || self.protocol_version_at(ctx.height) != upgrades::V9
+                {
+                    return Err(CoreError::InvalidUpgrade("signer rotation is inactive"));
+                }
+                if let Some(proposer) = ctx.proposer.filter(|p| *p != sender) {
+                    self.accounts
+                        .get(&proposer)
+                        .map_or(0, |a| a.balance)
+                        .checked_add(tip)
+                        .ok_or(CoreError::Overflow)?;
+                }
+                self.rotations.check_assignment(self, ctx.height, signed)?;
             }
             TxBody::SetValidatorName { name } => self.check_name(key, name, ctx)?,
             TxBody::Unjail => self.registry.check_unjail(key, ctx.height)?,
@@ -1095,8 +1123,9 @@ impl StateMachine {
                 let release = self.release_height(ctx.height)?;
                 self.registry.begin_unbond(key, *amount, release)?;
             }
-            TxBody::RotateSigner { .. } => {
-                return Err(CoreError::InvalidUpgrade("signer rotation is inactive"))
+            TxBody::RotateSigner { first, proof } => {
+                self.rotations
+                    .record(self.chain_id, *key, *first, proof.incoming.0)
             }
             TxBody::SetValidatorName { name } => {
                 self.metadata.names.insert(sender, name.clone());
@@ -1178,9 +1207,12 @@ impl StateMachine {
         self.release_vested(height)?;
         if self.is_epoch_boundary(height) {
             self.run_epoch_boundary(height)?;
-            if (GOVERNANCE_VERSION..=upgrades::V8).contains(&protocol_version) {
+            if (GOVERNANCE_VERSION..=upgrades::V9).contains(&protocol_version) {
                 self.settle_upgrades(height)?;
             }
+        }
+        if self.upgrades.v9.is_some() {
+            self.rotations.retire(&self.registry, &self.active_sets);
         }
         Ok(())
     }
@@ -1231,8 +1263,10 @@ impl StateMachine {
     pub fn state_root(&self) -> [u8; 32] {
         let mut buf = Vec::new();
         if self.protocol.has_governance() {
-            buf.extend_from_slice(if self.upgrades.v8.is_some() {
-                &b"qubit-state-root/v13"[..]
+            buf.extend_from_slice(if self.upgrades.v9.is_some() {
+                &b"qubit-state-root/v14"[..]
+            } else if self.upgrades.v8.is_some() {
+                b"qubit-state-root/v13"
             } else if self.upgrades.v7.is_some() {
                 b"qubit-state-root/v12"
             } else if self.upgrades.v6.is_some() {
@@ -1250,6 +1284,9 @@ impl StateMachine {
                 if self.upgrades.v6.is_some() {
                     if self.upgrades.v7.is_some() {
                         self.pool.encode(&mut buf);
+                        if self.upgrades.v9.is_some() {
+                            self.rotations.encode_canonical(&mut buf);
+                        }
                     }
                     self.assets.encode(&mut buf);
                 }
@@ -1436,6 +1473,7 @@ impl StateMachine {
             chain_id: self.chain_id,
             protocol: self.protocol.clone(),
             upgrades: self.upgrades.clone(),
+            rotations: self.rotations.clone(),
             pool: self.pool.clone(),
             assets: self.assets.clone(),
             metadata: self.metadata.clone(),
@@ -1459,6 +1497,14 @@ impl StateMachine {
         snapshot: StateSnapshot,
     ) -> Result<Self, CoreError> {
         snapshot.staking.validate()?;
+        if let Some(a) = &snapshot.upgrades.v9 {
+            if !Self::rotation_fixture(&snapshot.chain_id) || snapshot.upgrades.v8.is_none() {
+                return Err(CoreError::InvalidEncoding);
+            }
+            snapshot.rotations.validate_history(&snapshot, a.first)?;
+        } else if snapshot.rotations != Default::default() {
+            return Err(CoreError::InvalidEncoding);
+        }
         if snapshot.upgrades.v8.is_some() && snapshot.upgrades.v7.is_none() {
             return Err(CoreError::InvalidEncoding);
         }
@@ -1518,6 +1564,7 @@ impl StateMachine {
             chain_id: snapshot.chain_id,
             protocol: snapshot.protocol,
             upgrades: snapshot.upgrades,
+            rotations: snapshot.rotations,
             pool: snapshot.pool,
             assets: snapshot.assets,
             metadata: snapshot.metadata,

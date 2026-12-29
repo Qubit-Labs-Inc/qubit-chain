@@ -42,3 +42,13 @@ The candidate root commits the existing state root and every scheduled assignmen
 For double signing, verify the vote pair against the signer assigned to that seat at the offence height. Charge the corresponding registry owner and record the original evidence hash. The same ban and stake burn rules apply on both sides of the boundary. The existing active-set retention window still applies.
 
 Run `cargo test --locked --release -p qubit-storage rotation` for the disk restart test. The rehearsal record is isolated from finalized blocks, signing journals and live chain snapshots. Live activation still needs a protocol migration, atomic block settlement, checkpoint integration, bounded history and signer reservation checks when bonding.
+
+## Canonical execution fixture
+
+Run `cargo test --locked --release -p qubit-core --lib canonical_rotation`. This exercises the normal block transition, certificate verification, checkpoint and chain snapshot code. The fixture uses provisional v9 on the unit-test chain only. Node builds retain schema 17 as their latest supported schema. No public activation or release digest has been assigned.
+
+The fixture votes through v8 and schedules the candidate rules for block 141. It submits the signed rotation in that block, charges the authority once, and keeps the old signer through block 150. Block 151 carries the old parent certificate and requires the new signer for its own seat. Proposer payments, staking identity and penalties remain attached to the registry authority.
+
+The candidate state root uses format 14 and snapshot schema 18. Both include an ordered list of authority, effective height and signer records after the pool. The fixture caps history at 1,024 records across all validators. A fully withdrawn authority retains its mapping until it leaves both retained validator sets. While reserved, a signer cannot bond independently.
+
+Before proposing a release, decide production retention and key reuse policy, review resource limits, and exercise operator key handoff, signing journals, peer identification and multi-node restart with real binaries. No operator should replace a live key based on the fixture.
