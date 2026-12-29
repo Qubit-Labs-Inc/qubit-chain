@@ -116,3 +116,31 @@ Snapshot preparation, execution and signing are outside the timed path.
 Before considering node use, exercise real block replay and all writers,
 including pruning and state copies, with an authenticated checkpoint,
 crash recovery, concurrent callers and bounded restart memory.
+
+## Encoding changed accounts
+
+Run `python3 scripts/address-writes.py delta.csv --delta` on Linux. This
+uses the same four seeds and 960 measured samples as the head comparison.
+Both modes cache a validated head. Cached encodes every account. Delta
+temporarily detaches the account vector to clone only metadata, restores
+the vector, looks up the sorted changed addresses and encodes the selected
+rows with the ordinary schema 11 encoder. It patches the count to the full
+account count before writing the header. This temporary buffer must never
+be used for network transfer or recovery. A missing recipient means delete.
+Both modes write the same address table, header, suffix and history.
+Checkpoint replacement and recovery still use full canonical snapshots.
+
+Combined time sums copying, sorting and deduplicating a synthetic mutation
+list, preparing the encoded bytes (including Delta lookups), and the write
+transaction. The original mutation list, execution, snapshot export and
+root computation are outside this measurement. The paired column subtracts
+Cached from each matched sample before taking the median. Encoded bytes
+measure buffer length, distinct from bytes written to disk.
+
+The benchmark validates exact bytes and restored roots at recovery, with
+additional per-edit checks in the small tests. Inserting without marking
+the new key fails the row-count check. Omitting a balance-only change can
+pass that check and persist stale data until a full audit detects it. A
+negative test reproduces this limitation. Before use in a node, derive
+the change list from every actual mutation, validate against independent
+replay and account for rollback, rewards, fees and nonce-only changes.

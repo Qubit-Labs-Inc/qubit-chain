@@ -106,10 +106,55 @@ impl Trial {
         parent: [u8; 32],
         finish: impl FnOnce(WriteTransaction) -> Result<(), &'static str>,
     ) -> Result<Option<Stats>, &'static str> {
+        self.persist(s, dirty, parent, finish, s.state.accounts.len())
+    }
+
+    // Borrow the full account vector only for keyed lookups. Cloning the
+    // small remainder keeps the real fixture intact during the transaction.
+    pub fn delta(
+        &mut self,
+        s: &mut ChainSnapshot,
+        dirty: &[Address],
+        parent: [u8; 32],
+        finish: impl FnOnce(WriteTransaction) -> Result<(), &'static str>,
+    ) -> Result<Option<Stats>, &'static str> {
+        let t = Instant::now();
+        if !self.cached || dirty.windows(2).any(|w| w[0] >= w[1]) {
+            return Err("delta precondition");
+        }
+        let rows = std::mem::take(&mut s.state.accounts);
+        let mut partial = s.clone();
+        s.state.accounts = rows;
+        for addr in dirty {
+            if let Ok(i) = s.state.accounts.binary_search_by_key(addr, |r| r.0) {
+                partial.state.accounts.push(s.state.accounts[i].clone());
+            }
+        }
+        let gather = t.elapsed().as_nanos();
+        let mut outcome = self.persist(&partial, dirty, parent, finish, s.state.accounts.len())?;
+        if let Some(st) = &mut outcome {
+            st.encode += gather;
+        }
+        Ok(outcome)
+    }
+
+    fn persist(
+        &mut self,
+        s: &ChainSnapshot,
+        dirty: &[Address],
+        parent: [u8; 32],
+        finish: impl FnOnce(WriteTransaction) -> Result<(), &'static str>,
+        count: usize,
+    ) -> Result<Option<Stats>, &'static str> {
         let t = Instant::now();
         let mut bytes = Vec::new();
         s.encode(&mut bytes);
+        // This is a private scatter buffer, never a decodable snapshot.
+        // Persist the actual count even when only a subset was encoded.
+        let offset = account_offset(s);
+        bytes[offset - 4..offset].copy_from_slice(&u32::try_from(count).unwrap().to_le_bytes());
         let mut st = Stats {
+            encoded: bytes.len(),
             encode: t.elapsed().as_nanos(),
             ..Stats::default()
         };
@@ -166,6 +211,9 @@ impl Trial {
                 return Err("extension");
             }
             write_rows(&mut parts, &mut accounts, s, &bytes, dirty, false, &mut st);
+            if accounts.len().unwrap() != count as u64 {
+                return Err("dirty count");
+            }
             history.insert(next.0, &next.1[..]).unwrap();
         }
         // A failed commit may have an uncertain outcome. Require a verified

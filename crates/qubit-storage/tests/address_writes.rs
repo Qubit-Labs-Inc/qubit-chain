@@ -28,6 +28,13 @@ fn fixture(rows: usize, seed: u64) -> ChainSnapshot {
 
 const CASES: [&str; 5] = ["idle", "hot", "dispersed", "insert", "delete"];
 fn edit(s: &mut ChainSnapshot, seed: u64, case: &str, round: usize) -> Vec<Address> {
+    let mut dirty = mutations(s, seed, case, round);
+    dirty.sort_unstable();
+    dirty.dedup();
+    dirty
+}
+
+fn mutations(s: &mut ChainSnapshot, seed: u64, case: &str, round: usize) -> Vec<Address> {
     s.finalized_height += 1;
     s.last_finalized_hash = marker(s.finalized_height);
     let rows = &mut s.state.accounts;
@@ -75,8 +82,6 @@ fn edit(s: &mut ChainSnapshot, seed: u64, case: &str, round: usize) -> Vec<Addre
         }
         _ => unreachable!(),
     }
-    dirty.sort_unstable();
-    dirty.dedup();
     dirty
 }
 
@@ -216,7 +221,7 @@ fn wrong_head_aborts_without_replacing_data() {
 fn heads() {
     use std::time::Instant;
     let mode = env::var("LAYOUT").unwrap();
-    assert!(matches!(mode.as_str(), "Decode" | "Cached"));
+    assert!(matches!(mode.as_str(), "Decode" | "Cached" | "Delta"));
     let rows = env::var("ROWS").unwrap().parse().unwrap();
     let seed = env::var("SEED").unwrap().parse().unwrap();
     let rounds = env::var("ROUNDS").unwrap().parse().unwrap();
@@ -228,7 +233,7 @@ fn heads() {
                 .set_cache_size(32 * 1024 * 1024)
                 .create(&path)
                 .unwrap(),
-            mode == "Cached",
+            mode != "Decode",
         )
     };
     let mut snap = fixture(rows, seed);
@@ -240,17 +245,25 @@ fn heads() {
     for round in 0..=rounds {
         for case in CASES {
             let parent = snap.last_finalized_hash;
-            let dirty = edit(&mut snap, seed, case, round);
+            let changes = mutations(&mut snap, seed, case, round);
+            let t = Instant::now();
+            let mut dirty = changes.clone();
+            dirty.sort_unstable();
+            dirty.dedup();
+            let collect = t.elapsed().as_nanos();
             let before = io();
-            let st = trial
-                .append(&snap, &dirty, parent, store::commit)
-                .unwrap()
-                .unwrap();
+            let st = if mode == "Delta" {
+                trial.delta(&mut snap, &dirty, parent, store::commit)
+            } else {
+                trial.append(&snap, &dirty, parent, store::commit)
+            }
+            .unwrap()
+            .unwrap();
             let after = io();
             if round == 0 {
                 trial.verify(&snap);
             } else {
-                println!("sample,{rows},{seed},{round},{case},{mode},{},{},{},{},{},{},{},{},{},{reopen}",dirty.len(),st.inserted,st.removed,st.total,st.rebuild,st.decode,after[0]-before[0],after[1]-before[1],st.encode);
+                println!("sample,{rows},{seed},{round},{case},{mode},{},{},{},{},{},{},{},{},{},{reopen},{collect},{}",dirty.len(),st.inserted,st.removed,st.total,st.rebuild,st.decode,after[0]-before[0],after[1]-before[1],st.encode,st.encoded);
             }
         }
     }
@@ -261,4 +274,77 @@ fn heads() {
     );
     drop(trial);
     open().validate(&snap);
+}
+
+#[test]
+fn delta_matches_canonical_after_each_edit_and_recovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("delta.redb");
+    let open = || store::Trial::new(Database::create(&path).unwrap(), true);
+    let mut trial = open();
+    let mut snap = fixture(1163, 7);
+    trial.replace(&snap);
+    for round in 0..3 {
+        for case in CASES {
+            let parent = snap.last_finalized_hash;
+            let dirty = edit(&mut snap, 7, case, round);
+            // Exercise metadata outside the accounts vector too.
+            snap.state.base_fee += 1;
+            let expected = snap.clone();
+            let st = trial
+                .delta(&mut snap, &dirty, parent, store::commit)
+                .unwrap()
+                .unwrap();
+            assert!(st.encoded < 8192);
+            trial.validate(&expected);
+            assert!(trial
+                .delta(&mut snap, &dirty, parent, store::commit)
+                .unwrap()
+                .is_none());
+        }
+    }
+    let parent = snap.last_finalized_hash;
+    let mut next = snap.clone();
+    let dirty = edit(&mut next, 7, "insert", 4);
+    assert!(matches!(
+        trial.delta(&mut next, &[], parent, store::commit),
+        Err("dirty count")
+    ));
+    let duplicate = [dirty[0], dirty[0]];
+    assert!(matches!(
+        trial.delta(&mut next, &duplicate, parent, store::commit),
+        Err("delta precondition")
+    ));
+    assert!(matches!(
+        trial.delta(&mut next, &dirty, parent, |tx| {
+            tx.abort().unwrap();
+            Err("aborted")
+        }),
+        Err("aborted")
+    ));
+    drop(trial);
+    let mut trial = open();
+    trial.validate(&snap);
+    trial
+        .delta(&mut next, &dirty, parent, store::commit)
+        .unwrap();
+    drop(trial);
+    open().validate(&next);
+}
+
+#[test]
+fn full_audit_detects_missing_dirty_balance_even_when_count_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut trial = store::Trial::new(
+        Database::create(dir.path().join("audit.redb")).unwrap(),
+        true,
+    );
+    let mut s = fixture(1000, 8);
+    trial.replace(&s);
+    let dirty = edit(&mut s, 8, "hot", 0);
+    // Deliberate omission documents the need for trusted mutation tracking.
+    trial
+        .delta(&mut s, &dirty[..1], marker(0), store::commit)
+        .unwrap();
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trial.validate(&s))).is_err());
 }
