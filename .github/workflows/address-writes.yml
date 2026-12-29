@@ -24,6 +24,7 @@ jobs:
           free -h
           python3 scripts/address-writes.py samples.csv
           python3 scripts/address-writes.py heads.csv --heads
+          python3 scripts/address-writes.py delta.csv --delta
       - uses: actions/upload-artifact@v4
         with:
           name: address-writes
@@ -32,4 +33,6 @@ jobs:
             samples.summary.csv
             heads.csv
             heads.summary.csv
+            delta.csv
+            delta.summary.csv
           if-no-files-found: error

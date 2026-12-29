@@ -47,6 +47,7 @@ pub fn read(db: &Database, layout: Layout) -> Vec<u8> {
 #[derive(Default)]
 pub struct Stats {
     pub encode: u128,
+    pub encoded: usize,
     pub inserted: usize,
     pub removed: usize,
     pub rebuild: u128,
@@ -128,6 +129,11 @@ pub fn persist(
     stats
 }
 
+fn account_offset(snap: &ChainSnapshot) -> usize {
+    assert_eq!(snap.schema_version, 11);
+    44 + 32 + 4 + 12 * snap.state.protocol.activations().len() + 4
+}
+
 fn write_rows(
     parts: &mut redb::Table<u64, &[u8]>,
     table: &mut redb::Table<&[u8], &[u8]>,
@@ -138,8 +144,7 @@ fn write_rows(
     stats: &mut Stats,
 ) {
     // Schema 11 dev fixture: head, chain ID, schedule, account count.
-    assert_eq!(snap.schema_version, 11);
-    let offset = 44 + 32 + 4 + 12 * snap.state.protocol.activations().len() + 4;
+    let offset = account_offset(snap);
     let rows = &snap.state.accounts;
     let prefix = &bytes[..offset];
     let suffix = &bytes[offset + 56 * rows.len()..];

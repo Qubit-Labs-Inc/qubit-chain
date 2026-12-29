@@ -12,11 +12,12 @@ MODES = ["Full", "Chunk", "Key"]
 CASES = ["idle", "hot", "dispersed", "insert", "delete"]
 
 
-HEADS = "--heads" in sys.argv
+DELTA = "--delta" in sys.argv
+HEADS = DELTA or "--heads" in sys.argv
 SEEDS = [71,72,73,74] if HEADS else [71,72,73]
 if HEADS:
-    MODES = ["Decode", "Cached"]
-    FIELDS[-1:] = ["encode_ns","reopen_ns","peak_kib"]
+    MODES = ["Cached", "Delta"] if DELTA else ["Decode", "Cached"]
+    FIELDS[-1:] = ["encode_ns","reopen_ns","collect_ns","encoded_B","peak_kib"]
 
 
 def build():
@@ -68,6 +69,9 @@ def summarize(path):
               'rebuild_ms','decode_ms','inserted_B','removed_key_B','read_B','write_B','max_peak_KiB']
     if HEADS:
         fields[5:7] = ["paired_vs_decode_ms", "encode_ms", "encode_plus_persist_ms", "reopen_ms"]
+    if DELTA:
+        fields[5] = "paired_persist_vs_cached_ms"
+        fields += ["encoded_B", "collect_us", "combined_ms", "combined_p95_ms", "paired_combined_vs_cached_ms"]
     with path.with_suffix('.summary.csv').open('w') as f:
         writer = csv.writer(f)
         writer.writerow(fields)
@@ -83,12 +87,12 @@ def summarize(path):
                                                  for x,y in zip(group,groups[other]))
 
                     if HEADS:
-                        for x,y in zip(group,groups['Decode']):
+                        for x,y in zip(group,groups[MODES[0]]):
                             assert all(x[k]==y[k] for k in ('dirty','inserted','removed'))
                     times = values('total_ns')
                     ns = [statistics.median(times), sorted(times)[math.ceil(.95*len(times))-1]]
                     if HEADS:
-                        ns += [diff('Decode'), statistics.median(values('encode_ns')),
+                        ns += [diff(MODES[0]), statistics.median(values('encode_ns')),
                                statistics.median(t+e for t,e in zip(times, values('encode_ns'))),
                                statistics.median(values('reopen_ns'))]
                     else:
@@ -98,6 +102,17 @@ def summarize(path):
                     row = [n,case,m] + [round(v/1e6,4) for v in ns]
                     row += [statistics.median(values(k)) for k in ('inserted','removed','read_bytes','write_bytes')]
                     row.append(max(values('peak_kib')))
+                    if DELTA:
+                        def combined(x):
+                            return sum(int(x[k]) for k in ('collect_ns','encode_ns','total_ns'))
+
+                        costs = [combined(x) for x in group]
+                        paired = [combined(x)-combined(y) for x,y in zip(group,groups["Cached"])]
+                        row += [statistics.median(values("encoded_B")),
+                                statistics.median(values("collect_ns"))/1000,
+                                statistics.median(costs)/1e6,
+                                sorted(costs)[math.ceil(.95*len(costs))-1]/1e6,
+                                statistics.median(paired)/1e6]
                     writer.writerow(row)
                     print(*row)
 
