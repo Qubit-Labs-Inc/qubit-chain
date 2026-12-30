@@ -77,7 +77,14 @@ mod tests {
 
     fn create(symbol: &str, decimals: &str, supply: &str) -> Result<TxBody, String> {
         let args = [
-            "--name", "Example", "--symbol", symbol, "--decimals", decimals, "--supply", supply,
+            "--name",
+            "Example",
+            "--symbol",
+            symbol,
+            "--decimals",
+            decimals,
+            "--supply",
+            supply,
         ];
         let args = args.map(String::from);
         parse("create-asset", &Flags::parse(&args)?)

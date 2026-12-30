@@ -18,7 +18,9 @@ impl Api {
         let mut after = None;
         let mut limit = None;
         for pair in query.split('&').filter(|s| !s.is_empty()) {
-            let (key, raw) = pair.split_once('=').ok_or(Failure::BadRequest("bad query"))?;
+            let (key, raw) = pair
+                .split_once('=')
+                .ok_or(Failure::BadRequest("bad query"))?;
             let n: u32 = raw.parse().map_err(|_| Failure::BadRequest("bad number"))?;
             match key {
                 "after" if after.is_none() => after = Some(n),
@@ -36,7 +38,9 @@ impl Api {
     }
 
     pub(super) fn token(&self, raw: &str, owner: Option<&str>) -> Result<Json, Failure> {
-        let id = raw.parse().map_err(|_| Failure::BadRequest("bad asset ID"))?;
+        let id = raw
+            .parse()
+            .map_err(|_| Failure::BadRequest("bad asset ID"))?;
         let engine = self.consensus.lock().unwrap();
         let state = engine.state();
         let missing = Failure::NotFound("unknown or inactive asset");

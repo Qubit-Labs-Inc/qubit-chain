@@ -28,7 +28,11 @@ pub fn run(id: u8, addresses: &[SocketAddr]) {
     assert!(engine.is_member());
     let node = Arc::new(Mutex::new(engine));
     let addr = addresses[id as usize];
-    let peers: Vec<_> = addresses[..4].iter().copied().filter(|a| *a != addr).collect();
+    let peers: Vec<_> = addresses[..4]
+        .iter()
+        .copied()
+        .filter(|a| *a != addr)
+        .collect();
     let (tx, rx) = mpsc::sync_channel(256);
     let api = TcpListener::bind(addresses[4 + id as usize]).unwrap();
     qubit_node::api::serve(api, node.clone(), store.clone());
