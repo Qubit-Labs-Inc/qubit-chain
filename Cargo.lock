@@ -504,6 +504,7 @@ dependencies = [
  "qubit-crypto",
  "qubit-network",
  "qubit-storage",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
 ]

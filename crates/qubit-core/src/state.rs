@@ -24,8 +24,11 @@ mod journal;
 mod stage;
 use journal::Accounts;
 
+pub(crate) const REHEARSAL: bool = cfg!(any(test, feature = "token-rehearsal"));
+
 mod assets;
-#[cfg(test)]
+#[cfg(feature = "token-rehearsal")]
+pub mod token_rehearsal;
 pub use assets::issued::Metadata as TokenMetadata;
 mod epoch;
 pub mod metadata;
@@ -112,7 +115,6 @@ pub struct StateMachine {
     rotations: rotations::RotationPlan,
     pool: crate::pool::Pool,
     assets: assets::Secondary,
-    #[cfg(test)]
     issued: assets::issued::TokenRegistry,
     metadata: metadata::Metadata,
     accounts: Accounts,
@@ -155,7 +157,6 @@ impl StateMachine {
             rotations: Default::default(),
             pool: Default::default(),
             assets: Default::default(),
-            #[cfg(test)]
             issued: Default::default(),
             metadata: Default::default(),
             validator_set,
@@ -957,12 +958,10 @@ impl StateMachine {
     ) -> Result<Option<crate::pool::Settlement>, CoreError> {
         let (sender, spendable, tip) = self.validate_envelope(signed, ctx)?;
         let key = &signed.tx.sender;
-        #[cfg(test)]
         if self.check_issued(signed, ctx, sender, tip)? {
             return Ok(None);
         }
         match &signed.tx.body {
-            #[cfg(test)]
             TxBody::CreateAsset { .. } => return Err(CoreError::InvalidAssetTransfer),
             TxBody::Pool(action) => {
                 if !(upgrades::V7..=upgrades::V10).contains(&ctx.protocol_version)
@@ -1104,9 +1103,7 @@ impl StateMachine {
         // refuses before changing anything, so a failure here leaves the
         // accounts untouched too.
         match &signed.tx.body {
-            #[cfg(test)]
             TxBody::CreateAsset { .. } => self.issued.apply(sender, &signed.tx.body)?,
-            #[cfg(test)]
             TxBody::AssetTransfer { asset_id, .. } if *asset_id > assets::SECONDARY_ID => {
                 self.issued.apply(sender, &signed.tx.body)?;
             }
@@ -1298,7 +1295,6 @@ impl StateMachine {
         } else {
             buf.extend_from_slice(b"qubit-state-root/v7");
         }
-        #[cfg(test)]
         if self.upgrades.v10.is_some() {
             self.issued.encode(&mut buf);
         }
@@ -1508,7 +1504,6 @@ impl StateMachine {
             rotations: self.rotations.clone(),
             pool: self.pool.clone(),
             assets: self.assets.clone(),
-            #[cfg(test)]
             issued: self.issued.clone(),
             metadata: self.metadata.clone(),
             accounts,
@@ -1531,7 +1526,6 @@ impl StateMachine {
         snapshot: StateSnapshot,
     ) -> Result<Self, CoreError> {
         snapshot.staking.validate()?;
-        #[cfg(test)]
         if snapshot.upgrades.v10.is_none() && snapshot.issued != Default::default() {
             return Err(CoreError::InvalidEncoding);
         }
@@ -1610,7 +1604,6 @@ impl StateMachine {
             rotations: snapshot.rotations,
             pool: snapshot.pool,
             assets: snapshot.assets,
-            #[cfg(test)]
             issued: snapshot.issued,
             metadata: snapshot.metadata,
             validator_set,

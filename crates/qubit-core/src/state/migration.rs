@@ -16,15 +16,14 @@ const TESTNET_ID: [u8; 32] = [
 const TESTNET_ACTIVATION: u64 = 92_001;
 
 impl StateMachine {
-    // No node build can activate the candidate rules or restore their receipts.
+    // The test feature only unlocks the synthetic network, never the public chain.
     pub(super) fn rotation_fixture(id: &[u8; 32]) -> bool {
-        cfg!(test) && *id == [0xad; 32]
+        super::REHEARSAL && *id == [0xad; 32]
     }
 
     /// First v3 block configured in this binary for this chain.
     pub fn live_activation(&self) -> Option<u64> {
-        #[cfg(test)]
-        if self.chain_id == [0xad; 32] {
+        if Self::rotation_fixture(&self.chain_id) {
             return Some(21);
         }
         if self.chain_id == TESTNET_ID {
