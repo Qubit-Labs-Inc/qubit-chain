@@ -287,9 +287,11 @@ impl Encode for Upgrades {
             | (u8::from(self.v9.is_some()) << 6)
             | (u8::from(self.v10.is_some()) << 7);
         flags.encode(out);
-        for a in [&self.v4, &self.v5, &self.v6, &self.v7, &self.v8, &self.v9, &self.v10]
-            .into_iter()
-            .flatten()
+        for a in [
+            &self.v4, &self.v5, &self.v6, &self.v7, &self.v8, &self.v9, &self.v10,
+        ]
+        .into_iter()
+        .flatten()
         {
             a.proposal.encode(out);
             a.release.encode(out);

@@ -89,7 +89,7 @@ fn last_id_is_usable_once_without_wrapping() {
     assert_eq!(tokens, before);
 }
 
-fn fixture() -> StateMachine {
+fn parent() -> StateMachine {
     let mut sm = upgrade_tests::token_parent(upgrades::v10_release(), 3);
     let key = dev_validator_keypair(5);
     let sender = Address::from_public_key(&key.public.0);
@@ -99,6 +99,11 @@ fn fixture() -> StateMachine {
     // must still be absent until migration commits the empty registry.
     let early = signed(&sm, 0, create());
     assert!(sm.validate_transaction(&early, sm.tx_context(161)).is_err());
+    sm
+}
+
+fn fixture() -> StateMachine {
+    let mut sm = parent();
     sm.migrate_for_block(161).unwrap();
     sm
 }
@@ -188,6 +193,58 @@ fn signed_creation_survives_snapshot_and_transfer_after_restart() {
     assert_eq!(resumed.asset_balance(2, owner), Some(425));
     bytes.push(0);
     assert!(ChainSnapshot::decode(&bytes).is_err());
+}
+
+#[test]
+fn activation_block_rolls_back_and_checkpoint_binds_token_metadata() {
+    use crate::state::view_tests::{block_at, certify};
+    use crate::Checkpoint;
+
+    let mut sm = parent();
+    let keys = [0, 1, 2, 3].map(dev_validator_keypair);
+    let signers = keys.iter().collect::<Vec<_>>();
+    let mut previous = block_at(160);
+    previous.header.protocol_version = upgrades::V9;
+    previous.header.state_root = sm.state_root();
+    certify(&sm, &mut previous, &signers);
+
+    let mut block = block_at(161);
+    block.header.protocol_version = upgrades::V10;
+    block.header.timestamp = sm.last_timestamp_ms() + 1;
+    block.header.prev_hash = previous.hash();
+    block.last_commit_precommits = previous.commit_precommits;
+    block.transactions.push(signed(&sm, 0, create()));
+    let before = sm.export_snapshot();
+    block.header.state_root = sm.preview_state_root_after_proposal(&block).unwrap();
+    assert_eq!(sm.export_snapshot(), before);
+    let mut bad = block.clone();
+    bad.header.state_root[0] ^= 1;
+    certify(&sm, &mut bad, &signers);
+    assert!(matches!(
+        sm.apply_block(&bad),
+        Err(CoreError::InvalidStateRoot { .. })
+    ));
+    assert_eq!(sm.export_snapshot(), before);
+    certify(&sm, &mut block, &signers);
+    sm.apply_block(&block).unwrap();
+    assert_eq!(sm.asset_supply(2), Some(500));
+    let recover = |state| {
+        StateMachine::from_checkpoint(
+            sm.validator_set().clone(),
+            sm.chain_id(),
+            Checkpoint {
+                height: 161,
+                block_hash: block.hash(),
+            },
+            &block,
+            state,
+        )
+    };
+    let mut forged = sm.export_snapshot();
+    forged.issued.0.get_mut(&2).unwrap().metadata.decimals = 8;
+    assert!(recover(forged).is_err());
+    let recovered = recover(sm.export_snapshot()).unwrap();
+    assert_eq!(recovered.state_root(), sm.state_root());
 }
 
 #[test]
