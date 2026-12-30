@@ -10,6 +10,18 @@ impl ConsensusEngine {
     /// precommit merely lost the race to the first quorum would be counted
     /// absent and, over enough blocks, slashed for downtime.
     fn absorb_late_precommit(&mut self, signed: SignedVote) {
+        self.merge_precommit(signed, false);
+    }
+
+    /// Recheck disk records against the restored tip before starting its child.
+    /// Replays must neither append to the journal nor count as new arrivals.
+    pub fn restore_late_precommits(&mut self, votes: impl IntoIterator<Item = SignedVote>) {
+        for signed in votes {
+            self.merge_precommit(signed, true);
+        }
+    }
+
+    fn merge_precommit(&mut self, signed: SignedVote, replay: bool) {
         let vote = &signed.vote;
         let Some(first) = self.last_commit.first() else {
             return;
@@ -39,7 +51,17 @@ impl ConsensusEngine {
         {
             return;
         }
-        self.observer.late(vote);
+        if !replay {
+            if let Some(journal) = self.vote_journal.as_mut() {
+                if let Err(error) = journal.record_late_precommit(&signed) {
+                    // This is participation evidence, never signing authority.
+                    // Retain the verified vote in memory even if the cache fails.
+                    tracing::warn!(%error, height=vote.height, seat=vote.validator,
+                        "late precommit may be lost on restart");
+                }
+            }
+            self.observer.late(vote);
+        }
         self.last_commit.push(signed);
         self.last_commit.sort_by_key(|s| s.vote.validator);
     }

@@ -20,6 +20,12 @@ pub trait VoteJournal: Send {
     /// signed and sent after this succeeds.
     fn record(&mut self, record: &VoteRecord) -> Result<(), String>;
 
+    /// Save a verified peer precommit for restart recovery. This is separate
+    /// from our own signing decisions. Memory-only journals need no extra I/O.
+    fn record_late_precommit(&mut self, _vote: &SignedVote) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Same for the block a proposer is about to sign a proposal for.
     fn record_proposal(&mut self, record: &ProposalRecord) -> Result<(), String>;
 }

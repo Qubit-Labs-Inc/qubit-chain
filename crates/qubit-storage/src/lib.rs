@@ -43,6 +43,7 @@ macro_rules! db_err {
 }
 
 mod history;
+mod late_votes;
 mod rotation;
 #[cfg(feature = "shadow-accounts")]
 mod shadow;
@@ -223,6 +224,9 @@ impl ChainStore {
                 .open_table(STATE_TABLE)
                 .map_err(db_err!("open state copies"))?;
         }
+        write
+            .open_table(late_votes::TABLE)
+            .map_err(db_err!("open late votes"))?;
         write.commit().map_err(db_err!("commit init txn"))?;
         Ok(Self {
             db,
@@ -333,6 +337,13 @@ impl ChainStore {
                     .map_err(db_err!("open state copies"))?;
                 write_state_copy(&mut states, height, &snapshot.state)?;
             }
+            // Late arrivals can precede persistence of their own block.
+            // Retire only older heights, atomically with the new tip.
+            write
+                .open_table(late_votes::TABLE)
+                .map_err(db_err!("open late votes"))?
+                .retain(|(h, _), _| h >= height)
+                .map_err(db_err!("prune late votes"))?;
             let oldest_kept = policy.oldest_kept(height);
             let too_old: Vec<u64> = blocks
                 .range(1..oldest_kept)

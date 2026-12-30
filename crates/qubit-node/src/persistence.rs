@@ -72,6 +72,12 @@ impl VoteJournal for StoreJournal {
         self.0.record_vote(record).map_err(|e| e.to_string())
     }
 
+    fn record_late_precommit(&mut self, vote: &qubit_core::SignedVote) -> Result<(), String> {
+        self.0
+            .record_late_precommit(vote)
+            .map_err(|e| e.to_string())
+    }
+
     fn record_proposal(&mut self, record: &qubit_core::ProposalRecord) -> Result<(), String> {
         self.0.record_proposal(record).map_err(|e| e.to_string())
     }
