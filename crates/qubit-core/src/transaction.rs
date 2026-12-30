@@ -21,11 +21,18 @@ const TAG_NAME: u8 = 7;
 const TAG_ROTATE: u8 = 32;
 const TAG_ASSET_TRANSFER: u8 = 8;
 const TAG_POOL: u8 = 9;
+#[cfg(test)]
+const TAG_CREATE: u8 = 10;
 
 /// What a transaction does. The kind is part of the signed bytes, so a
 /// signature for one kind can never be replayed as another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TxBody {
+    #[cfg(test)]
+    CreateAsset {
+        metadata: crate::state::TokenMetadata,
+        supply: Amount,
+    },
     RotateSigner {
         first: u64,
         proof: Box<RotationProof>,
@@ -87,6 +94,12 @@ impl TxBody {
 impl Encode for TxBody {
     fn encode(&self, out: &mut Vec<u8>) {
         match self {
+            #[cfg(test)]
+            Self::CreateAsset { metadata, supply } => {
+                TAG_CREATE.encode(out);
+                metadata.encode(out);
+                supply.encode(out);
+            }
             Self::Pool(op) => {
                 TAG_POOL.encode(out);
                 op.encode(out);
@@ -151,6 +164,14 @@ impl Decode for TxBody {
     fn decode(buf: &[u8]) -> Result<(Self, usize), CoreError> {
         let (tag, mut off) = u8::decode(buf)?;
         let body = match tag {
+            #[cfg(test)]
+            TAG_CREATE => {
+                let (metadata, n) = crate::state::TokenMetadata::decode(&buf[off..])?;
+                off += n;
+                let (supply, n) = Amount::decode(&buf[off..])?;
+                off += n;
+                Self::CreateAsset { metadata, supply }
+            }
             TAG_POOL => {
                 let (op, n) = crate::pool::Action::decode(&buf[off..])?;
                 off += n;
@@ -271,6 +292,8 @@ impl Transaction {
     /// Fixed native debit. Pool settlement computes its variable debit after fees.
     pub fn debit(&self) -> Amount {
         match &self.body {
+            #[cfg(test)]
+            TxBody::CreateAsset { .. } => 0,
             TxBody::Transfer { value, .. } => *value,
             TxBody::Bond { amount, .. } => *amount,
             TxBody::BeginUnbond { .. }

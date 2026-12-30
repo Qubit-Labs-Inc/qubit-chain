@@ -16,11 +16,8 @@ use crate::transaction::SignedTransaction;
 /// On-disk format version. Bump on any breaking change to [`ChainSnapshot`]'s
 /// encoding and add a migration path in [`ChainSnapshot::decode`].
 const ROTATION_SCHEMA: u32 = 18;
-pub const SCHEMA_VERSION: u32 = if cfg!(test) {
-    ROTATION_SCHEMA
-} else {
-    V8_SCHEMA
-};
+const TOKEN_SCHEMA: u32 = 19;
+pub const SCHEMA_VERSION: u32 = if cfg!(test) { TOKEN_SCHEMA } else { V8_SCHEMA };
 const V8_SCHEMA: u32 = 17;
 const V7_SCHEMA: u32 = 16;
 const V6_SCHEMA: u32 = 15;
@@ -30,6 +27,10 @@ const V3_SCHEMA: u32 = 12;
 const LEGACY_SCHEMA: u32 = 11;
 
 fn schema(state: &StateSnapshot) -> u32 {
+    #[cfg(test)]
+    if state.chain_id == crate::state::TOKEN_FIXTURE {
+        return TOKEN_SCHEMA;
+    }
     if state.upgrades.v9.is_some() {
         ROTATION_SCHEMA
     } else if state.upgrades.v8.is_some() {
@@ -97,7 +98,7 @@ impl ChainSnapshot {
         if !matches!(
             schema_version,
             LEGACY_SCHEMA | V3_SCHEMA | V4_SCHEMA | V5_SCHEMA | V6_SCHEMA | V7_SCHEMA | V8_SCHEMA
-        ) && !(cfg!(test) && schema_version == ROTATION_SCHEMA)
+        ) && !(cfg!(test) && matches!(schema_version, ROTATION_SCHEMA | TOKEN_SCHEMA))
         {
             return Err(CoreError::UnsupportedSchema {
                 found: schema_version,
@@ -130,6 +131,11 @@ impl ChainSnapshot {
             let (tx, n) = SignedTransaction::decode(&buf[off..])?;
             off += n;
             mempool.push(tx);
+        }
+
+        #[cfg(test)]
+        if schema_version == TOKEN_SCHEMA && off != buf.len() {
+            return Err(CoreError::InvalidEncoding);
         }
 
         Ok(ChainSnapshot {
