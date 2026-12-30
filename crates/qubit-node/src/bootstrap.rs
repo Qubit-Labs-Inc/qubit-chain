@@ -146,6 +146,12 @@ pub fn bootstrap_engine(
                 .map_err(|e| format!("load proposal journal: {e}"))?;
             engine.restore_proposal_records(proposals);
             engine.set_last_commit(tip_commit);
+            match store.load_late_precommits(height) {
+                Ok(votes) => engine.restore_late_precommits(votes),
+                Err(error) => {
+                    tracing::warn!(%error, height, "using original tip certificate without supplementary votes")
+                }
+            }
             engine.set_vote_journal(Box::new(StoreJournal(Arc::clone(&store))));
             Ok(Bootstrapped {
                 engine,
@@ -566,5 +572,129 @@ mod tests {
         let set = ValidatorSetKeys::dev_derived();
         let chosen = reconcile_validator_set(Some(set.clone()), None).unwrap();
         assert_eq!(chosen, set);
+    }
+
+    #[test]
+    fn restart_carries_verified_late_vote_into_child() {
+        for before_write in [false, true] {
+            check_restart(before_write, false);
+        }
+    }
+
+    #[test]
+    fn restart_rejects_invalid_late_signature() {
+        check_restart(false, true);
+    }
+
+    fn check_restart(before_write: bool, corrupt: bool) {
+        use qubit_consensus::{engine::ConsensusEvent, message::ConsensusMessage};
+        use qubit_core::{
+            consensus_signing::vote_signing_bytes, validator_keys::dev_validator_keypair,
+            SignedVote, Vote, VoteType,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            bootstrap_engine(
+                2,
+                dir.path(),
+                &KeyMode::dev(),
+                &NetworkOptions::default(),
+                false,
+            )
+            .unwrap()
+        };
+        let proposal = |events: Vec<ConsensusEvent>| {
+            events
+                .into_iter()
+                .find_map(|event| match event {
+                    ConsensusEvent::Broadcast(ConsensusMessage::Proposal(p)) => Some(p.block),
+                    _ => None,
+                })
+                .expect("expected proposal")
+        };
+        let (state, genesis) = qubit_core::dev_genesis();
+        let mut proposer = ConsensusEngine::with_dev_genesis(1, state, &genesis);
+        let mut block = proposal(proposer.start_height(1));
+        let hash = block.hash();
+        let sign = |validator| {
+            let vote = Vote {
+                validator,
+                height: 1,
+                round: 0,
+                vote_type: VoteType::Precommit,
+                block_hash: hash,
+            };
+            let signature = dev_validator_keypair(validator)
+                .sign(&vote_signing_bytes(proposer.state().chain_id(), &vote))
+                .0;
+            SignedVote { vote, signature }
+        };
+        block.commit_participants = qubit_core::ValidatorBitmap::empty(4);
+        for seat in [0, 1, 3] {
+            block.commit_participants.set(seat as usize);
+            block.commit_precommits.push(sign(seat));
+        }
+        let mut node = open();
+        node.engine.set_min_block_ticks(3);
+        node.engine.start_height(1);
+        let events = node.engine.apply_external_finalized_block(block);
+        assert_eq!(node.engine.finalized_height(), 1);
+        let persist =
+            || qubit_node::persistence::persist_finalized_events(&node.store, &events).unwrap();
+        if !before_write {
+            persist();
+        }
+        let late = sign(2);
+        node.engine
+            .handle_message(ConsensusMessage::Vote(late.clone()));
+        node.engine
+            .handle_message(ConsensusMessage::Vote(late.clone()));
+        assert_eq!(node.engine.participation().late_votes_accepted, 1);
+        if before_write {
+            persist();
+        }
+        assert_eq!(
+            node.store.load_late_precommits(1).unwrap(),
+            vec![late.clone()]
+        );
+        if corrupt {
+            let mut bad = late.clone();
+            bad.signature[0] ^= 1;
+            node.store.record_late_precommit(&bad).unwrap();
+        }
+        drop(node);
+        let mut restarted = open();
+        let child = proposal(restarted.engine.start_height(2));
+        if corrupt {
+            assert_eq!(child.last_commit_precommits.len(), 3);
+            return;
+        }
+        assert_eq!(child.last_commit_precommits.len(), 4);
+        assert_eq!(child.last_commit_precommits[2], late);
+        assert_eq!(restarted.engine.participation().late_votes_accepted, 0);
+        // A second restart must reproduce the journaled proposal exactly.
+        drop(restarted);
+        let mut again = open();
+        assert_eq!(proposal(again.engine.start_height(2)).hash(), child.hash());
+        let mut next = child;
+        next.commit_participants = qubit_core::ValidatorBitmap::empty(4);
+        for validator in 0..3 {
+            let vote = Vote {
+                validator,
+                height: 2,
+                round: 0,
+                vote_type: VoteType::Precommit,
+                block_hash: next.hash(),
+            };
+            let signature = dev_validator_keypair(validator)
+                .sign(&vote_signing_bytes(proposer.state().chain_id(), &vote))
+                .0;
+            next.commit_participants.set(validator as usize);
+            next.commit_precommits.push(SignedVote { vote, signature });
+        }
+        let events = again.engine.apply_external_finalized_block(next);
+        assert_eq!(again.engine.finalized_height(), 2);
+        qubit_node::persistence::persist_finalized_events(&again.store, &events).unwrap();
+        assert!(again.store.load_late_precommits(1).unwrap().is_empty());
     }
 }
