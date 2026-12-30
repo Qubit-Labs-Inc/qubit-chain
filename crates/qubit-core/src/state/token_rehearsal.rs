@@ -53,7 +53,8 @@ fn parent_state() -> StateMachine {
             first: height + 20,
         };
         let tx = sign(&sm, 0, proposal);
-        sm.apply_transaction(&tx, sm.tx_context(height + 1)).unwrap();
+        sm.apply_transaction(&tx, sm.tx_context(height + 1))
+            .unwrap();
         let proposal = tx.hash();
         for id in 0..3 {
             let vote = sign(&sm, id, TxBody::UpgradeReady { proposal });

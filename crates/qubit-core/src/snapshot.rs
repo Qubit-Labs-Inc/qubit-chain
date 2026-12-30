@@ -101,7 +101,8 @@ impl ChainSnapshot {
         if !matches!(
             schema_version,
             LEGACY_SCHEMA | V3_SCHEMA | V4_SCHEMA | V5_SCHEMA | V6_SCHEMA | V7_SCHEMA | V8_SCHEMA
-        ) && !(crate::state::REHEARSAL && matches!(schema_version, ROTATION_SCHEMA | TOKEN_SCHEMA))
+        ) && !(crate::state::REHEARSAL
+            && matches!(schema_version, ROTATION_SCHEMA | TOKEN_SCHEMA))
         {
             return Err(CoreError::UnsupportedSchema {
                 found: schema_version,

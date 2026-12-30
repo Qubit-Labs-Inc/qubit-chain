@@ -10,7 +10,10 @@ type Node = Arc<Mutex<ConsensusEngine>>;
 
 fn resume(store: &ChainStore, keys: &ValidatorSetKeys, id: u8) -> Node {
     let snapshot = store.load_snapshot().unwrap().unwrap();
-    let tip = store.load_block(snapshot.finalized_height).unwrap().unwrap();
+    let tip = store
+        .load_block(snapshot.finalized_height)
+        .unwrap()
+        .unwrap();
     assert_eq!(snapshot.last_finalized_hash, tip.hash());
     let key = dev_validator_keypair(id);
     let engine = ConsensusEngine::from_snapshot(id, snapshot, key, keys.clone()).unwrap();
@@ -69,7 +72,13 @@ fn sync(
         sync_from_peers(follower, peers, local);
         drop(stop);
     });
+}
+
+fn assert_synced(source: &Node, follower: &Node, local: &ChainStore) {
     let expected = source.lock().unwrap().chain_snapshot();
+    let synced = follower.lock().unwrap().chain_snapshot();
+    assert_eq!(synced.state, expected.state);
+    assert_eq!(synced.last_finalized_hash, expected.last_finalized_hash);
     let actual = local.load_snapshot().unwrap().unwrap();
     assert_eq!(expected.finalized_height, actual.finalized_height);
     assert_eq!(expected.last_finalized_hash, actual.last_finalized_hash);
@@ -85,7 +94,9 @@ fn check_reopened(path: &Path, keys: &ValidatorSetKeys, id: u8, paid: &Block) {
     assert_eq!(state.asset_balance(2, RECIPIENT), Some(75));
     assert_eq!(state.asset_supply(2), Some(500));
     let ctx = state.tx_context(paid.header.height + 1);
-    assert!(state.validate_transaction(&paid.transactions[0], ctx).is_err());
+    assert!(state
+        .validate_transaction(&paid.transactions[0], ctx)
+        .is_err());
 }
 
 #[test]
@@ -105,6 +116,7 @@ fn issued_tokens_sync_across_restart_and_pruned_checkpoint() {
         local.install_checkpoint(&parent, &start).unwrap();
         let follower = resume(&local, keys, 1);
         sync(&source, &history, &follower, &local, None);
+        assert_synced(&source, &follower, &local);
         let stored = local.load_block(161).unwrap().unwrap();
         assert_eq!(stored.transactions, created.transactions);
     }
@@ -114,6 +126,7 @@ fn issued_tokens_sync_across_restart_and_pruned_checkpoint() {
         let follower = resume(&local, keys, 1);
         assert_eq!(follower.lock().unwrap().finalized_height(), 161);
         sync(&source, &history, &follower, &local, None);
+        assert_synced(&source, &follower, &local);
     }
     check_reopened(&path, keys, 1, &paid);
 
@@ -131,7 +144,16 @@ fn issued_tokens_sync_across_restart_and_pruned_checkpoint() {
             height: 162,
             block_hash: paid.hash(),
         };
+        let wrong = Checkpoint {
+            height: 162,
+            block_hash: [0; 32],
+        };
+        sync(&source, &history, &follower, &local, Some(wrong));
+        assert_eq!(follower.lock().unwrap().finalized_height(), 160);
+        assert_eq!(local.load_snapshot().unwrap().unwrap(), start);
+        assert!(local.load_block(162).unwrap().is_none());
         sync(&source, &history, &follower, &local, Some(pin));
+        assert_synced(&source, &follower, &local);
         assert!(local.load_block(161).unwrap().is_none());
     }
     check_reopened(&path, keys, 2, &paid);
