@@ -372,6 +372,9 @@ fn enqueue_consensus(outbound: &SyncSender<OutboundMsg>, msg: ConsensusMessage) 
 }
 
 #[cfg(test)]
+mod token_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::mpsc::sync_channel;

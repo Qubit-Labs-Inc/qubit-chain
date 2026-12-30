@@ -422,6 +422,7 @@ fn transaction_json(signed: &SignedTransaction) -> Json {
             None,
             None,
         ),
+        TxBody::CreateAsset { supply, .. } => ("create_asset", None, Some(*supply)),
         TxBody::AssetTransfer {
             recipient, value, ..
         } => ("asset_transfer", Some(recipient), Some(*value)),

@@ -27,7 +27,6 @@ pub struct StateSnapshot {
     pub(super) rotations: super::rotations::RotationPlan,
     pub(super) pool: crate::pool::Pool,
     pub(super) assets: super::assets::Secondary,
-    #[cfg(test)]
     pub(super) issued: super::assets::issued::TokenRegistry,
     pub metadata: super::metadata::Metadata,
     pub accounts: Vec<(Address, Account)>,
@@ -97,7 +96,6 @@ impl Encode for StateSnapshot {
                 }
             }
         }
-        #[cfg(test)]
         if self.upgrades.v10.is_some() {
             self.issued.encode(out);
         }
@@ -242,7 +240,6 @@ impl Decode for StateSnapshot {
         } else {
             Default::default()
         };
-        #[cfg(test)]
         let issued = if upgrades.v10.is_some() {
             let (registry, n) = super::assets::issued::TokenRegistry::decode(&buf[off..])?;
             off += n;
@@ -252,7 +249,6 @@ impl Decode for StateSnapshot {
         };
         Ok((
             StateSnapshot {
-                #[cfg(test)]
                 issued,
                 rotations,
                 pool,

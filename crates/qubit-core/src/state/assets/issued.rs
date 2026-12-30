@@ -11,6 +11,15 @@ pub struct Metadata {
 }
 
 impl Metadata {
+    #[cfg(feature = "token-rehearsal")]
+    pub fn example() -> Self {
+        Self {
+            name: "Rehearsal Token".into(),
+            symbol: "TEST".into(),
+            decimals: 9,
+        }
+    }
+
     fn validate(&self) -> Result<(), Error> {
         // Keep the first format unambiguous across clients without Unicode normalization.
         let name_ok = (1..=64).contains(&self.name.len())
@@ -96,4 +105,5 @@ impl TokenRegistry {
 
 mod codec;
 mod execution;
+#[cfg(test)]
 mod tests;

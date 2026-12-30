@@ -353,7 +353,7 @@ impl Decode for Upgrades {
             u.votes.insert(address, id);
         }
         let flags = take!(u8);
-        if (flags & 128 != 0 && (!cfg!(test) || flags & 64 == 0))
+        if (flags & 128 != 0 && (!super::REHEARSAL || flags & 64 == 0))
             || (flags & 64 != 0 && flags & 32 == 0)
             || (flags & 32 != 0 && flags & 16 == 0)
             || (flags & 16 != 0 && flags & 8 == 0)
