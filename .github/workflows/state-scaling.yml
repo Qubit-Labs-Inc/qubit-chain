@@ -6,6 +6,10 @@ on:
       - crates/qubit-storage/src/shadow.rs
       - crates/qubit-storage/src/shadow/**
       - crates/qubit-storage/examples/recovery_memory.rs
+      - crates/qubit-storage/examples/mixed_writers.rs
+      - scripts/mixed-writers.sh
+      - crates/qubit-core/src/snapshot.rs
+      - crates/qubit-core/src/state/snapshot.rs
       - crates/qubit-storage/examples/support/**
       - crates/qubit-core/src/state/stage.rs
       - crates/qubit-core/src/state/journal.rs
@@ -84,6 +88,15 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - name: Alternate base and shadow writers on one signed dev chain
+        if: github.event_name == 'pull_request'
+        run: bash scripts/mixed-writers.sh base
       - name: Measure signed commits and verify keyed reconstruction
         run: |
           echo 'shadow,accounts,phase,rss_kib,peak_kib,file_bytes' > memory.csv

@@ -4,6 +4,8 @@ use super::{ChainSnapshot, StorageError, META_TABLE};
 use qubit_core::{Account, Address};
 use redb::{ReadableTable, TableDefinition, WriteTransaction};
 
+mod compact;
+
 const ROWS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("shadow_accounts_v1");
 const HEAD: &str = "shadow_accounts_head_v1";
 
@@ -40,6 +42,7 @@ fn audit(
 
 pub(super) fn update(
     tx: &WriteTransaction,
+    root: &[u8; 32],
     old: Option<&ChainSnapshot>,
     next: &ChainSnapshot,
 ) -> Result<(), StorageError> {
@@ -89,6 +92,9 @@ pub(super) fn update(
             .map_err(db_err!("remove trailing shadow account"))?;
     }
     audit(&table, &next.state.accounts)?;
+    let companion = compact::encode(next, root);
+    meta.insert(compact::KEY, companion.as_slice())
+        .map_err(db_err!("write shadow metadata"))?;
     meta.insert(HEAD, next.last_finalized_hash.as_slice())
         .map_err(db_err!("advance shadow marker"))?;
     Ok(())

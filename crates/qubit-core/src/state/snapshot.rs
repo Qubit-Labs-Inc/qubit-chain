@@ -47,6 +47,12 @@ pub struct StateSnapshot {
 
 impl Encode for StateSnapshot {
     fn encode(&self, out: &mut Vec<u8>) {
+        self.encode_with_accounts(out, &self.accounts);
+    }
+}
+
+impl StateSnapshot {
+    pub(crate) fn encode_with_accounts(&self, out: &mut Vec<u8>, accounts: &[(Address, Account)]) {
         self.chain_id.encode(out);
         let activations = self.protocol.activations();
         (activations.len() as u32).encode(out);
@@ -54,8 +60,8 @@ impl Encode for StateSnapshot {
             height.encode(out);
             version.encode(out);
         }
-        (self.accounts.len() as u32).encode(out);
-        for (addr, acct) in &self.accounts {
+        (accounts.len() as u32).encode(out);
+        for (addr, acct) in accounts {
             addr.0.encode(out);
             acct.balance.encode(out);
             acct.nonce.encode(out);

@@ -67,6 +67,10 @@ fn interrupted_writes() {
             .unwrap();
         if mode == "enable" {
             let tx = store.db.begin_write().unwrap();
+            tx.open_table(META_TABLE)
+                .unwrap()
+                .remove(compact::KEY)
+                .unwrap();
             tx.delete_table(ROWS).unwrap();
             tx.open_table(META_TABLE).unwrap().remove(HEAD).unwrap();
             tx.commit().unwrap();
@@ -142,6 +146,14 @@ fn interrupted_writes() {
                 let read = store.db.begin_read().unwrap();
                 let meta = read.open_table(META_TABLE).unwrap();
                 let head = meta.get(HEAD).unwrap();
+                if expected.finalized_height == 0 && matches!(mode, "enable" | "stale") {
+                    assert!(store.verify_shadow_snapshot().is_err());
+                    if mode == "enable" {
+                        assert!(meta.get(compact::KEY).unwrap().is_none());
+                    }
+                } else {
+                    store.verify_shadow_snapshot().unwrap();
+                }
                 if mode == "enable" && expected.finalized_height == 0 {
                     assert!(head.is_none());
                     assert!(matches!(

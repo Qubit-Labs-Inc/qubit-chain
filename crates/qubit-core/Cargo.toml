@@ -9,5 +9,6 @@ description = "Core types, account model, transactions, and state machine for qu
 qubit-crypto.workspace = true
 
 [features]
+shadow-accounts = []
 # Offline differential replay only. Never enabled by the validator.
 test-account-changes = []

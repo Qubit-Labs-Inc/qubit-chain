@@ -16,4 +16,4 @@ qubit-core = { workspace = true, features = ["test-account-changes"] }
 
 [features]
 # Disposable database comparisons only. Full snapshots remain authoritative.
-shadow-accounts = []
+shadow-accounts = ["qubit-core/shadow-accounts"]

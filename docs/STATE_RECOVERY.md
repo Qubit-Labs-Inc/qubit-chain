@@ -33,25 +33,44 @@ Linux VmHWM is cumulative from process start, including genesis. File length
 can include unused space. These numbers exclude networking, concurrent sync,
 long-term growth and the subsequent reconstruction check.
 
-After measurement the shadow build separates native accounts from a loaded
-snapshot, round-trips the remaining metadata through the codec in memory,
-checks the marker, decodes the persisted rows independently and compares every
-address, balance and nonce with the original. The restored state must match
-the signed block root. The compact bytes are a test fixture only.
+## Persisted comparison
+
+With `shadow-accounts`, genesis, each new block and checkpoint replacement
+write `shadow_snapshot` in the same redb transaction as the account rows,
+head marker and full snapshot. Its 44-byte prefix contains ASCII QSM, a
+version byte (1), the block state root and a little-endian u64 account count.
+The remaining bytes use the existing snapshot codec with an empty native
+account list. This retains chain ID, finalized height and hash, protocol data,
+evidence and mempool. Metadata size still depends on all non-account data.
+
+After the memory samples, `verify_shadow_snapshot` compares the record
+byte-for-byte against the authoritative snapshot and block tip, then decodes
+the stored record and fills it from address rows. The complete snapshot must
+match in a single read transaction. The signed fixture also restores the
+canonical state and checks the block root. The diagnostic cannot supply a
+startup snapshot or fix a damaged database.
+
+## Switch writers
+
+From the candidate tree run `bash scripts/mixed-writers.sh /path/to/base`
+with a separate Git checkout of the base revision. The script builds the
+same driver against both versions and uses a temporary dev chain. The base
+writer creates block 1. The shadow writer creates blocks 2 and 3. The base
+writer advances to 4, leaving the shadow data stale. At 5 the verifier must
+reject that stale record, then a normal full-snapshot commit rebuilds the
+shadow. Block 6 tests the next incremental write. Each process checks future
+signing records and reopens the database. This exercises storage binaries
+only. Downgrade works here because both writers keep full snapshots current.
 
 ## Before removing per-block full writes
 
-1. Persist a separately versioned metadata record and bind it to chain ID,
-   height, block hash, state root and account count in the same transaction
-   as rows, history and signing journal changes. Keep the existing snapshot.
-2. Read both formats independently after restart. Require exact parity across
-   normal blocks, upgrades, checkpoint replacement, pruning and migration
-   interruption. Exercise actual old and new writers against the same fixture.
-   Reject incomplete or mismatched generations before signing.
-3. Compare journal-driven writes against the sorted diff. Test interrupted
+1. Extend parity tests to protocol upgrades, pruning and interrupted migration
+   across versions. Reject incomplete generations before signing if keyed rows
+   ever become authoritative.
+2. Compare journal-driven writes against the sorted diff. Test interrupted
    commits, disk exhaustion and bounded migration on validator-sized storage.
    Measure full-node peaks and sync under a 1 GiB memory limit.
-4. Before making rows authoritative, prevent old binaries from opening a
+3. Before making rows authoritative, prevent old binaries from opening a
    stale snapshot. Rehearse a verified offline export of the current full
    snapshot for downgrade, preserving signing records and checking the head.
    Keep periodic state copies for peer sync on every node.
