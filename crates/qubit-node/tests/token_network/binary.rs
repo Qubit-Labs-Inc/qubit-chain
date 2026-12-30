@@ -89,7 +89,13 @@ fn full_node_crash_recovery() {
     }
     let base = ports();
     let mut nodes = start(dir.path(), base);
-    agree(&mut nodes, base, 162, "/v1/status", "\"protocol_version\":10");
+    agree(
+        &mut nodes,
+        base,
+        162,
+        "/v1/status",
+        "\"protocol_version\":10",
+    );
     submit(
         base + 4,
         &[
@@ -114,8 +120,42 @@ fn full_node_crash_recovery() {
     let to = "07".repeat(32);
     submit(
         base + 5,
-        &["send-asset", "--asset-id", "3", "--to", &to, "--value", "75"],
+        &[
+            "send-asset",
+            "--asset-id",
+            "3",
+            "--to",
+            &to,
+            "--value",
+            "75",
+        ],
     );
     let path = format!("{asset}/balances/{to}");
     agree(&mut nodes, base, issued + 2, &path, "\"balance\":\"75\"");
+}
+
+// Keep these wire vectors in sync with qubit-web/tests/tokens.test.mjs.
+// A browser signature is only useful if the node decodes the same body.
+#[test]
+fn browser_token_vectors() {
+    use qubit_core::{state::TokenMetadata, Address, Encode, TxBody};
+
+    let issue = TxBody::CreateAsset {
+        metadata: TokenMetadata::new("Moon Token", "MOON", 2).unwrap(),
+        supply: 1_000_000,
+    };
+    let send = TxBody::AssetTransfer {
+        asset_id: 3,
+        recipient: Address([7; 32]),
+        value: 75,
+    };
+    let prefix = "0a0a4d6f6f6e20546f6b656e044d4f4f4e0240420f";
+    let create_hex = format!("{prefix}{}", "00".repeat(13));
+    let send_hex = format!("0803000000{}4b{}", "07".repeat(32), "00".repeat(15));
+    for (body, expected) in [(issue, create_hex), (send, send_hex)] {
+        let mut bytes = Vec::new();
+        body.encode(&mut bytes);
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, expected);
+    }
 }
