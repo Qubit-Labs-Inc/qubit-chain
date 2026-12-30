@@ -394,7 +394,12 @@ impl ChainStore {
             #[cfg(feature = "shadow-accounts")]
             {
                 drop(meta);
-                shadow::update(&write, stored_head.as_ref(), snapshot)?;
+                shadow::update(
+                    &write,
+                    &block.header.state_root,
+                    stored_head.as_ref(),
+                    snapshot,
+                )?;
             }
         }
         write.commit().map_err(db_err!("commit write txn"))?;
@@ -560,7 +565,7 @@ impl ChainStore {
                 .map_err(db_err!("insert validator set"))?;
         }
         #[cfg(feature = "shadow-accounts")]
-        shadow::update(&write, None, snapshot)?;
+        shadow::update(&write, &block.header.state_root, None, snapshot)?;
         write.commit().map_err(db_err!("commit write txn"))?;
         Ok(())
     }

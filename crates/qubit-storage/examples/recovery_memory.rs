@@ -31,54 +31,6 @@ fn measure(rows: usize, phase: &str, path: &Path) {
     );
 }
 
-// Independently decode the on-disk address rows. Keep the full snapshot as
-// an oracle and exclude this extra allocation from the memory measurements.
-#[cfg(feature = "shadow-accounts")]
-fn reconstruct(path: &Path, mut saved: ChainSnapshot) -> ChainSnapshot {
-    use qubit_core::{Account, Encode};
-    use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
-    let db = Database::open(path).unwrap();
-    let read = db.begin_read().unwrap();
-    let meta = read
-        .open_table(TableDefinition::<&str, &[u8]>::new("meta"))
-        .unwrap();
-    assert_eq!(
-        meta.get("shadow_accounts_head_v1")
-            .unwrap()
-            .unwrap()
-            .value(),
-        saved.last_finalized_hash
-    );
-    let rows = read
-        .open_table(TableDefinition::<&[u8], &[u8]>::new("shadow_accounts_v1"))
-        .unwrap();
-    let expected = std::mem::take(&mut saved.state.accounts);
-    let mut compact = Vec::new();
-    saved.encode(&mut compact);
-    let mut rebuilt = ChainSnapshot::decode(&compact).unwrap();
-    assert_eq!(rebuilt, saved);
-    rebuilt.state.accounts.reserve_exact(expected.len());
-    for entry in rows.iter().unwrap() {
-        let (k, v) = entry.unwrap();
-        let bytes = v.value();
-        let balance = u128::from_le_bytes(bytes[..16].try_into().unwrap());
-        let nonce = u64::from_le_bytes(bytes[16..].try_into().unwrap());
-        rebuilt.state.accounts.push((
-            Address(k.value().try_into().unwrap()),
-            Account { balance, nonce },
-        ));
-    }
-    assert_eq!(rebuilt.state.accounts.len(), expected.len());
-    for (actual, want) in rebuilt.state.accounts.iter().zip(expected) {
-        assert_eq!(*actual, want);
-    }
-    eprintln!(
-        "verified keyed reconstruction, metadata bytes={}",
-        compact.len()
-    );
-    rebuilt
-}
-
 fn main() {
     let rows = std::env::args().nth(1).unwrap().parse::<usize>().unwrap();
     assert!((1000..=1_000_000).contains(&rows));
@@ -124,20 +76,11 @@ fn main() {
     let saved = db.load_snapshot().unwrap().unwrap();
     assert_eq!(saved.finalized_height, 5);
     assert_eq!(saved.last_finalized_hash, parent.hash());
-    let restored = StateMachine::from_snapshot(keys.clone(), saved.state).unwrap();
+    let restored = StateMachine::from_snapshot(keys, saved.state).unwrap();
     assert_eq!(restored.state_root(), parent.header.state_root);
     measure(rows, "reopen", &path);
     drop(restored);
+    // Exclude both comparison allocations from the measurements.
     #[cfg(feature = "shadow-accounts")]
-    {
-        let saved = db.load_snapshot().unwrap().unwrap();
-        drop(db);
-        let rebuilt = reconstruct(&path, saved);
-        assert_eq!(
-            StateMachine::from_snapshot(keys, rebuilt.state)
-                .unwrap()
-                .state_root(),
-            parent.header.state_root
-        );
-    }
+    db.verify_shadow_snapshot().unwrap();
 }

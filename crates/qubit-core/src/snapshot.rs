@@ -145,11 +145,28 @@ impl ChainSnapshot {
 
 impl Encode for ChainSnapshot {
     fn encode(&self, out: &mut Vec<u8>) {
+        self.encode_with_accounts(out, &self.state.accounts);
+    }
+}
+
+impl ChainSnapshot {
+    /// Experimental storage companion only. Its empty account list must
+    /// be filled from matching rows before attempting to restore state.
+    #[cfg(feature = "shadow-accounts")]
+    pub fn encode_without_accounts(&self, out: &mut Vec<u8>) {
+        self.encode_with_accounts(out, &[]);
+    }
+
+    fn encode_with_accounts(
+        &self,
+        out: &mut Vec<u8>,
+        accounts: &[(crate::Address, crate::Account)],
+    ) {
         // Version MUST be first so a decoder can branch before touching the rest.
         self.schema_version.encode(out);
         self.finalized_height.encode(out);
         self.last_finalized_hash.encode(out);
-        self.state.encode(out);
+        self.state.encode_with_accounts(out, accounts);
         (self.pending_evidence.len() as u32).encode(out);
         for ev in &self.pending_evidence {
             ev.encode(out);
