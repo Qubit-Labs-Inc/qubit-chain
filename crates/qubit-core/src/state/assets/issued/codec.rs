@@ -37,7 +37,9 @@ impl Decode for Metadata {
             symbol: text(&mut buf, 12)?,
             decimals: take(&mut buf)?,
         };
-        metadata.validate().map_err(|_| CoreError::InvalidEncoding)?;
+        metadata
+            .validate()
+            .map_err(|_| CoreError::InvalidEncoding)?;
         Ok((metadata, len - buf.len()))
     }
 }

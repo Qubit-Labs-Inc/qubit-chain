@@ -178,6 +178,10 @@ fn signed_creation_survives_snapshot_and_transfer_after_restart() {
     assert_eq!(resumed.asset_supply(2), Some(500));
     assert_eq!(resumed.account(&owner).unwrap().balance, initial - 20);
     assert_eq!(resumed.account(&owner).unwrap().nonce, 2);
+    let second = signed(&resumed, 2, create());
+    resumed.apply_transaction(&second, next).unwrap();
+    assert_eq!(resumed.asset_balance(3, owner), Some(500));
+    assert_eq!(resumed.asset_balance(2, owner), Some(425));
     bytes.push(0);
     assert!(ChainSnapshot::decode(&bytes).is_err());
 }
@@ -203,6 +207,15 @@ fn signature_and_admission_failures_are_atomic() {
     );
     let inactive = signed(&other, 0, create());
     assert!(other.apply_transaction(&inactive, ctx).is_err());
+    let mut insufficient_fee = tx.clone();
+    insufficient_fee.tx.fee_cap = 9;
+    let kp = dev_keypair(0);
+    let payload = insufficient_fee.tx.signing_bytes(sm.chain_id());
+    insufficient_fee.signature = kp.sign(&payload).0;
+    assert!(matches!(
+        sm.apply_transaction(&insufficient_fee, ctx),
+        Err(CoreError::FeeCapBelowBaseFee { .. })
+    ));
     let unknown = signed(&sm, 0, send(1));
     assert!(sm.apply_transaction(&unknown, ctx).is_err());
     assert_eq!(sm.state_root(), root);
