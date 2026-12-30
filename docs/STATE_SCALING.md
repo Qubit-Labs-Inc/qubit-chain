@@ -21,8 +21,8 @@ root and row count. It closes and reopens each database, checks head height
 and hash, restores the state and compares its root. Reopen time on stderr
 includes snapshot recovery and closing the reopened store, excluding the root check.
 
-CSV timings are nanoseconds. Preview and apply each include state copying and
-root computation. Apply also verifies the current certificate. Export constructs
+CSV timings are nanoseconds. Preview and apply each include staging and root computation.
+The benchmark uses the same exclusive preview as the consensus engine. Apply also verifies the current certificate. Export constructs
 a snapshot including the block hash. Commit includes encoding, previous snapshot
 handling and the redb transaction. Add these four stages **per sample** if
 comparing their combined cost. Clone, root and encode are standalone probes
@@ -39,3 +39,24 @@ epoch transitions separately before inferring production capacity.
 The path-filtered CI job adds a one-million-row case and reports the median
 of each per-block sum as combined_ms. It uploads raw CSV as state-scaling.
 The combined time excludes signing, consensus, network and diagnostic probes.
+
+
+## Account order and execution
+
+Address ordering is lexicographic on its 32 bytes. Roots and snapshot
+exports use BTreeMap iteration directly. Core tests compare the encoded
+account section against the old explicit sort. Evidence still needs sorting
+because its source is an unordered set.
+
+Proposal selection, exclusive preview, evidence checks and finalized block
+application move the native map into a private candidate while holding
+exclusive access. The remaining state is cloned. A first write records
+the old account or its absence. Dropping an uncommitted candidate restores
+those rows, including on a Rust unwind. Only a fully checked finalized
+block commits. The shared-reference preview retains the copy-based path
+for callers without exclusive access and for differential tests.
+
+This avoids copying all native accounts on these paths. It still hashes
+the entire state, exports complete snapshots, and copies other state such
+as secondary assets. ChainStore persistence and crash recovery are unchanged.
+The temporary memory journal is separate from durable signing records.

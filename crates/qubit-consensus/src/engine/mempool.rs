@@ -1,7 +1,6 @@
 //! Transaction intake and proposal-block assembly from the mempool.
 
 use super::*;
-use qubit_core::block::MAX_TRANSACTIONS_PER_BLOCK;
 use qubit_core::codec::Encode;
 use std::collections::VecDeque;
 
@@ -186,36 +185,10 @@ impl ConsensusEngine {
             }
         }
 
-        // Choose transactions by applying them one after another to a scratch
-        // copy of the state. Checking each against the committed state alone let
-        // two valid transfers with the same nonce both in, and then the whole
-        // proposal failed its preview and this proposer produced nothing.
-        let mut scratch = self.state.clone();
         let ctx = self.state.tx_context(self.height);
-
-        // Evidence goes first on the scratch copy, in the order a block applies
-        // it, so what is chosen here is what the block will accept: a key that
-        // an earlier item in the same block already banned, or one that has
-        // nothing left to punish, is left out. It stays queued until a block
-        // that carries it is finalized, so a proposal that fails or loses its
-        // round does not lose it.
-        let evidence: Vec<_> = self
-            .pending_evidence
-            .iter()
-            .filter(|e| scratch.apply_evidence_at(e, self.height).is_ok())
-            .take(MAX_EVIDENCE_PER_BLOCK)
-            .cloned()
-            .collect();
-
-        let mut txs = Vec::new();
-        for tx in &self.mempool {
-            if txs.len() >= MAX_TRANSACTIONS_PER_BLOCK {
-                break;
-            }
-            if scratch.apply_transaction(tx, ctx).is_ok() {
-                txs.push(tx.clone());
-            }
-        }
+        let (evidence, txs) =
+            self.state
+                .select_proposal_contents(self.height, &self.pending_evidence, &self.mempool);
 
         let mut block = Block {
             header: BlockHeader {
@@ -237,7 +210,7 @@ impl ConsensusEngine {
             commit_precommits: Vec::new(),
         };
 
-        let state_root = self.state.preview_state_root_after_proposal(&block).ok()?;
+        let state_root = self.state.preview_proposal(&block).ok()?;
         block.header.state_root = state_root;
         Some(block)
     }

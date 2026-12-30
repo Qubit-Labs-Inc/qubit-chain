@@ -60,7 +60,7 @@ fn run(rows: usize, transfers: u64, samples: u64) {
             let signature = sender.sign(&tx.signing_bytes(state.chain_id())).0;
             block.transactions.push(SignedTransaction { tx, signature });
         }
-        let (root, preview) = timed(|| state.preview_state_root_after_proposal(&block).unwrap());
+        let (root, preview) = timed(|| state.preview_proposal(&block).unwrap());
         block.header.state_root = root;
         certify(&mut block, state.chain_id());
         let (_, apply) = timed(|| state.apply_block(&block).unwrap());

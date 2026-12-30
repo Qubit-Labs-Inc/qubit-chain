@@ -1,5 +1,7 @@
-//! Test-only native account journal. No changes to canonical state or storage.
-use super::{Account, Address, BTreeMap, Block, CoreError, StateMachine};
+//! First-write undo journal for native accounts. No changes to canonical state or storage.
+use super::{Account, Address, BTreeMap};
+#[cfg(any(test, feature = "test-account-changes"))]
+use super::{Block, CoreError, StateMachine};
 use std::collections::btree_map::Entry;
 use std::ops::Deref;
 
@@ -49,31 +51,49 @@ impl Accounts {
         self.rows.values_mut()
     }
 
-    fn finish(&mut self) -> Vec<Address> {
-        self.before
-            .take()
-            .unwrap()
+    pub(super) fn begin(&mut self) {
+        assert!(self.before.is_none());
+        self.before = Some(BTreeMap::new());
+    }
+
+    pub(super) fn rollback(&mut self) {
+        for (key, old) in self.before.take().unwrap() {
+            if let Some(row) = old {
+                self.rows.insert(key, row);
+            } else {
+                self.rows.remove(&key);
+            }
+        }
+    }
+
+    pub(super) fn finish(&mut self, tracked: bool) -> Vec<Address> {
+        let before = self.before.take().unwrap();
+        if !tracked {
+            return Vec::new();
+        }
+        before
             .into_iter()
             .filter_map(|(key, old)| (old.as_ref() != self.rows.get(&key)).then_some(key))
             .collect()
     }
 }
 
+#[cfg(any(test, feature = "test-account-changes"))]
 impl StateMachine {
-    /// Offline replay only. The existing staged clone inherits an empty journal.
-    /// A rejected block drops that clone, so no partial changes escape.
+    /// Offline replay can also inspect the sorted net changes.
     pub fn apply_block_tracked(&mut self, block: &Block) -> Result<Vec<Address>, CoreError> {
-        assert!(self.accounts.before.is_none());
-        self.accounts.before = Some(BTreeMap::new());
-        let result = self.apply_block(block);
-        let keys = self.accounts.finish();
-        result.map(|()| keys)
+        self.execute(block, true)
     }
 
     #[cfg(test)]
     pub(super) fn audit_block(&mut self, block: &Block) {
+        let before = self.export_snapshot();
+        let root = self.preview_state_root_after_proposal(block);
+        assert_eq!(self.preview_proposal(block), root);
+        assert_eq!(self.export_snapshot(), before);
         let mut control = self.clone();
-        control.apply_block(block).unwrap();
+        control.apply_block_contents(block, true).unwrap();
+        assert_eq!(control.state_root(), block.header.state_root);
         let expected = self.diff_accounts(control.accounts());
         assert_eq!(self.apply_block_tracked(block).unwrap(), expected);
         assert_eq!(self.export_snapshot(), control.export_snapshot());
@@ -85,7 +105,7 @@ impl StateMachine {
         assert!(self.accounts.before.is_none());
         self.accounts.before = Some(BTreeMap::new());
         run(self);
-        let keys = self.accounts.finish();
+        let keys = self.accounts.finish(true);
         assert_eq!(keys, self.diff_accounts(&before));
         keys
     }

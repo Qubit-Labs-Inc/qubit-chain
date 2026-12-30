@@ -148,14 +148,14 @@ replay and account for rollback, rewards, fees and nonce-only changes.
 ## Signed development replay
 
 Run `cargo test --locked --release -p qubit-core -p qubit-storage --all-targets`.
-Core unit tests and the storage development dependency enable an instrumented
-native account map. The ordinary node dependency graph uses the original
-BTreeMap. Check with `cargo tree -p qubit-node -e normal,features`.
+All builds use the ordered native account map with first-write rollback.
+Only core tests and the storage development dependency enable the API
+that returns net changes for differential replay.
 
 Each first write records the previous account or its absence. On success,
 the journal returns sorted addresses whose balance, nonce or presence
-changed. Reads do not mark accounts. Rejected blocks discard their staged
-map. The journal never enters a root, block, snapshot or production database.
+changed. Reads do not mark accounts. Rejected blocks restore old values and remove new
+accounts. The journal never enters a root, block, snapshot or production database.
 
 The replay test certifies four development blocks, compares each result
 with a full before/after map diff and feeds the journal into Delta. It keeps
