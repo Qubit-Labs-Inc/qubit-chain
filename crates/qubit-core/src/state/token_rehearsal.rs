@@ -45,7 +45,7 @@ fn parent_state() -> StateMachine {
         sm.migrate_for_block(height).unwrap();
         let current = sm.protocol_version_at(height);
         if current == upgrades::V5 {
-            sm.metadata.record_time(1_800_000_000_000).unwrap();
+            sm.metadata.record_time(1_767_225_600_000).unwrap();
         }
         let proposal = TxBody::ProposeUpgrade {
             version: current + 1,

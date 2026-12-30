@@ -11,6 +11,28 @@ pub struct Metadata {
 }
 
 impl Metadata {
+    pub fn new(name: &str, symbol: &str, decimals: u8) -> Result<Self, &'static str> {
+        let metadata = Self {
+            name: name.to_owned(),
+            symbol: symbol.to_owned(),
+            decimals,
+        };
+        metadata.validate().map_err(|_| "invalid token metadata")?;
+        Ok(metadata)
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn symbol(&self) -> &str {
+        &self.symbol
+    }
+
+    pub fn decimals(&self) -> u8 {
+        self.decimals
+    }
+
     #[cfg(feature = "token-rehearsal")]
     pub fn example() -> Self {
         Self {
@@ -100,6 +122,39 @@ impl TokenRegistry {
             .ledger
             .transfer(sender, recipient, amount)
             .map_err(Error::Accounting)
+    }
+}
+
+pub struct TokenInfo<'a> {
+    pub id: u32,
+    pub creator: Address,
+    pub metadata: &'a Metadata,
+    pub supply: Amount,
+}
+
+impl Token {
+    fn info(&self, id: u32) -> TokenInfo<'_> {
+        TokenInfo {
+            id,
+            creator: self.creator,
+            metadata: &self.metadata,
+            supply: self.ledger.supply(),
+        }
+    }
+}
+
+impl crate::StateMachine {
+    pub fn token(&self, id: u32) -> Option<TokenInfo<'_>> {
+        self.upgrades.v10.as_ref()?;
+        self.issued.0.get(&id).map(|token| token.info(id))
+    }
+
+    /// Seek from an exclusive cursor so a page never scans all prior IDs.
+    pub fn tokens_after(&self, after: u32) -> Option<impl Iterator<Item = TokenInfo<'_>>> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        self.upgrades.v10.as_ref()?;
+        let rows = self.issued.0.range((Excluded(after), Unbounded));
+        Some(rows.map(|(&id, token)| token.info(id)))
     }
 }
 
