@@ -80,6 +80,8 @@ pub(super) fn update(
         table
             .insert(key.as_bytes().as_slice(), value(account).as_slice())
             .map_err(db_err!("write shadow account"))?;
+        #[cfg(all(test, target_os = "linux"))]
+        recovery::after_row();
     }
     for (gone, _) in prior {
         table
@@ -166,3 +168,6 @@ mod tests {
         .unwrap();
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod recovery;

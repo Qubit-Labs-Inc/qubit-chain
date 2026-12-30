@@ -4,6 +4,9 @@ on:
     paths:
       - crates/qubit-storage/examples/state_scaling.rs
       - crates/qubit-storage/src/shadow.rs
+      - crates/qubit-storage/src/shadow/**
+      - crates/qubit-storage/examples/recovery_memory.rs
+      - crates/qubit-storage/examples/support/**
       - crates/qubit-core/src/state/stage.rs
       - crates/qubit-core/src/state/journal.rs
       - .github/workflows/state-scaling.yml
@@ -72,3 +75,26 @@ jobs:
             samples.csv
             signed.log
             paired-*.csv
+
+  recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Measure signed commits and verify keyed reconstruction
+        run: |
+          echo 'shadow,accounts,phase,rss_kib,peak_kib,file_bytes' > memory.csv
+          for features in '' 'shadow-accounts'; do
+            cargo build --release --locked -p qubit-storage --example recovery_memory --features "$features"
+            for size in 1000 100000 1000000; do
+              target/release/examples/recovery_memory "$size" >> memory.csv
+            done
+          done
+          cat memory.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recovery-memory
+          path: memory.csv

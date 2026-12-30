@@ -1,8 +1,11 @@
 //! Offline native-account baseline. See docs/STATE_SCALING.md.
+#[path = "support/proposal.rs"]
+mod proposal;
 mod support;
+use proposal::proposal;
 use qubit_core::{
-    dev_accounts, dev_keypair, genesis_with_accounts, Address, Block, BlockHeader, Encode,
-    SignedTransaction, StateMachine, Transaction, ValidatorBitmap, ValidatorSetKeys,
+    dev_accounts, dev_keypair, genesis_with_accounts, Address, Encode, StateMachine,
+    ValidatorSetKeys,
 };
 use qubit_storage::ChainStore;
 use std::hint::black_box;
@@ -40,27 +43,7 @@ fn run(rows: usize, transfers: u64, samples: u64) {
     let mut spare = Vec::new();
     for index in 0..samples + 2 {
         let height = index + 1;
-        let mut block = Block {
-            header: BlockHeader {
-                protocol_version: state.protocol_version_at(height),
-                height,
-                prev_hash: parent.hash(),
-                state_root: [0; 32],
-                proposer: 1,
-                timestamp: height,
-            },
-            transactions: vec![],
-            evidence: vec![],
-            last_commit_precommits: parent.commit_precommits.clone(),
-            commit_participants: ValidatorBitmap::default(),
-            commit_precommits: vec![],
-        };
-        for offset in 0..transfers {
-            let nonce = index * transfers + offset;
-            let tx = Transaction::transfer(sender.public.0, recipient, 1, nonce);
-            let signature = sender.sign(&tx.signing_bytes(state.chain_id())).0;
-            block.transactions.push(SignedTransaction { tx, signature });
-        }
+        let mut block = proposal(&state, &parent, &sender, recipient, transfers);
         let (root, preview) = timed(|| state.preview_proposal(&block).unwrap());
         block.header.state_root = root;
         certify(&mut block, state.chain_id());
