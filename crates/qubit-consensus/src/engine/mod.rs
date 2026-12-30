@@ -25,6 +25,8 @@ mod finalize;
 mod journal;
 mod liveness;
 pub(crate) mod mempool;
+mod participation;
+pub use participation::Participation;
 mod proposal;
 mod rounds;
 use rounds::FutureMessages;
@@ -36,6 +38,8 @@ mod voting;
 mod sim;
 #[cfg(test)]
 mod sim_byzantine;
+#[cfg(test)]
+mod sim_latency;
 #[cfg(test)]
 mod sim_membership;
 #[cfg(test)]
@@ -186,6 +190,7 @@ pub struct ConsensusEngine {
     /// is dropped on arrival, and a validator locked on a block can never get
     /// it re-proposed. Bounded; see [`MAX_BUFFERED_ROUNDS_AHEAD`].
     future: FutureMessages,
+    observer: participation::Observer,
     /// The commit (signed precommits) that finalized the last block. Carried
     /// into our next proposal so every node accounts participation identically.
     last_commit: Vec<SignedVote>,
@@ -254,6 +259,7 @@ impl ConsensusEngine {
             proposal_slots: HashMap::new(),
             ahead: HashMap::new(),
             future: FutureMessages::default(),
+            observer: Default::default(),
             last_commit: Vec::new(),
             vote_journal: None,
         }

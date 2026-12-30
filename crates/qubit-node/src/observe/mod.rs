@@ -35,6 +35,14 @@ use registry::HealthRegistry;
 /// endpoint, and the periodic health log — so all three always agree. The engine
 /// lock is held only briefly to copy out the values.
 pub fn snapshot(consensus: &Mutex<ConsensusEngine>, registry: &HealthRegistry) -> NodeHealth {
+    with_participation(consensus, registry).0
+}
+
+// Copy both from the same height without extending the wire-format status RPC.
+fn with_participation(
+    consensus: &Mutex<ConsensusEngine>,
+    registry: &HealthRegistry,
+) -> (NodeHealth, qubit_consensus::engine::Participation) {
     let engine = consensus.lock().unwrap_or_else(|p| p.into_inner());
     let validator_id = engine.validator_id();
     let is_member = engine.is_member();
@@ -68,6 +76,7 @@ pub fn snapshot(consensus: &Mutex<ConsensusEngine>, registry: &HealthRegistry) -
     // An intentional stop at an unknown version is visible immediately,
     // before the ordinary stall timer could notice a quiet chain.
     let upgrade_required = !state.supports_height(engine.finalized_height().saturating_add(1));
+    let participation = engine.participation();
     drop(engine);
     let mut health = NodeHealth::assemble(
         validator_id,
@@ -81,7 +90,7 @@ pub fn snapshot(consensus: &Mutex<ConsensusEngine>, registry: &HealthRegistry) -
         health.halted = true;
         health.stalled = false;
     }
-    health
+    (health, participation)
 }
 
 /// One member of the current validator set, named by key because seat numbers
