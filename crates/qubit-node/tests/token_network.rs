@@ -1,4 +1,6 @@
 //! Four independent processes, two finalized blocks and a full restart.
+#[path = "token_network/binary.rs"]
+mod binary;
 #[path = "token_network/validator.rs"]
 mod validator;
 
@@ -34,7 +36,7 @@ impl Drop for Group {
     }
 }
 
-fn get(addr: SocketAddr, path: &str, status: &str) -> String {
+fn request(addr: SocketAddr, path: &str) -> String {
     let mut stream = TcpStream::connect(addr).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -46,6 +48,11 @@ fn get(addr: SocketAddr, path: &str, status: &str) -> String {
     .unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
+    response
+}
+
+fn get(addr: SocketAddr, path: &str, status: &str) -> String {
+    let response = request(addr, path);
     assert!(response.starts_with(status), "{response}");
     response.split_once("\r\n\r\n").unwrap().1.into()
 }
