@@ -1,5 +1,5 @@
 use super::{Address, Amount, TokenRegistry, SECONDARY_ID};
-use crate::state::{StateMachine, TxContext, TOKEN_FIXTURE};
+use crate::state::{upgrades, StateMachine, TxContext};
 use crate::{CoreError, SignedTransaction, TxBody};
 
 impl StateMachine {
@@ -26,8 +26,11 @@ impl StateMachine {
             }
             _ => return Ok(false),
         }
-        if self.chain_id != TOKEN_FIXTURE
+        if !Self::rotation_fixture(&self.chain_id)
+            || self.upgrades.v10.is_none()
+            || ctx.protocol_version != upgrades::V10
             || self.protocol_version_at(ctx.height) != ctx.protocol_version
+            || !self.supports_height(ctx.height)
         {
             return Err(CoreError::InvalidAssetTransfer);
         }

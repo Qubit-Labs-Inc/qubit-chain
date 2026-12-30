@@ -1,7 +1,6 @@
 use super::*;
-use crate::genesis::{dev_genesis, dev_keypair};
-use crate::protocol::ProtocolSchedule;
-use crate::state::TOKEN_FIXTURE;
+use crate::state::{upgrade_tests, upgrades};
+use crate::validator_keys::dev_validator_keypair;
 use crate::{ChainSnapshot, CoreError, Decode, Encode, SignedTransaction, StateMachine};
 use crate::{Transaction, TxBody, ADDRESS_LEN};
 
@@ -91,17 +90,21 @@ fn last_id_is_usable_once_without_wrapping() {
 }
 
 fn fixture() -> StateMachine {
-    let (sm, _) = dev_genesis();
-    let schedule = ProtocolSchedule::new(vec![(0, 1), (1, 2)]).unwrap();
-    let mut sm = sm
-        .with_chain_id(TOKEN_FIXTURE)
-        .with_protocol_schedule(schedule);
+    let mut sm = upgrade_tests::token_parent(upgrades::v10_release(), 3);
+    let key = dev_validator_keypair(5);
+    let sender = Address::from_public_key(&key.public.0);
+    sm.insert_account(sender, crate::Account::new(1_000));
     sm.base_fee = 10;
+    // The scheduled parent already reports the next version. The receipt
+    // must still be absent until migration commits the empty registry.
+    let early = signed(&sm, 0, create());
+    assert!(sm.validate_transaction(&early, sm.tx_context(161)).is_err());
+    sm.migrate_for_block(161).unwrap();
     sm
 }
 
 fn signed(sm: &StateMachine, nonce: u64, body: TxBody) -> SignedTransaction {
-    let kp = dev_keypair(0);
+    let kp = dev_validator_keypair(5);
     let tx = Transaction {
         sender: kp.public.0,
         nonce,
@@ -134,7 +137,7 @@ fn signed_creation_survives_snapshot_and_transfer_after_restart() {
     let tx = signed(&sm, 0, create());
     let owner = Address::from_public_key(&tx.tx.sender);
     let initial = sm.account(&owner).unwrap().balance;
-    let ctx = sm.tx_context(1);
+    let ctx = sm.tx_context(161);
     let mut wire = Vec::new();
     tx.encode(&mut wire);
     let (decoded, n) = SignedTransaction::decode(&wire).unwrap();
@@ -150,7 +153,7 @@ fn signed_creation_survives_snapshot_and_transfer_after_restart() {
 
     let payment = signed(&sm, 1, send(75));
     let snapshot = ChainSnapshot::new(
-        1,
+        161,
         [7; 32],
         sm.export_snapshot(),
         vec![],
@@ -162,12 +165,13 @@ fn signed_creation_survives_snapshot_and_transfer_after_restart() {
     assert_eq!(restored, snapshot);
     let keys = sm.validator_set().clone();
     let mut resumed = StateMachine::from_snapshot(keys, restored.state).unwrap();
+    resumed.validate_upgrade_history(161).unwrap();
     assert_eq!(resumed.state_root(), root);
     assert!(matches!(
         resumed.apply_transaction(&tx, ctx),
         Err(CoreError::InvalidNonce { .. })
     ));
-    let next = resumed.tx_context(2);
+    let next = resumed.tx_context(162);
     resumed
         .apply_transaction(&restored.mempool[0], next)
         .unwrap();
@@ -187,9 +191,69 @@ fn signed_creation_survives_snapshot_and_transfer_after_restart() {
 }
 
 #[test]
+fn committed_snapshot_survives_reopen_and_aborted_payment() {
+    use redb::{Database, ReadableDatabase, TableDefinition};
+
+    // Exercise the storage format on disk without enabling the test-only
+    // transaction type in validator builds.
+    const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
+    const KEY: &str = "chain_snapshot";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("issued.redb");
+    let mut sm = fixture();
+    let tx = signed(&sm, 0, create());
+    sm.apply_transaction(&tx, sm.tx_context(161)).unwrap();
+    let keys = sm.validator_set().clone();
+    let save = |state: &StateMachine, height, commit| {
+        let snap = ChainSnapshot::new(height, [7; 32], state.export_snapshot(), vec![], vec![]);
+        let mut buf = Vec::new();
+        snap.encode(&mut buf);
+        let db = Database::create(&path).unwrap();
+        let mut write = db.begin_write().unwrap();
+        write.set_two_phase_commit(true);
+        {
+            let mut table = write.open_table(META).unwrap();
+            table.insert(KEY, buf.as_slice()).unwrap();
+        }
+        if commit {
+            write.commit().unwrap();
+        } else {
+            write.abort().unwrap();
+        }
+    };
+    let reopen = |height| {
+        let db = Database::open(&path).unwrap();
+        let read = db.begin_read().unwrap();
+        let table = read.open_table(META).unwrap();
+        let data = table.get(KEY).unwrap().unwrap();
+        let snap = ChainSnapshot::decode(data.value()).unwrap();
+        assert_eq!(snap.finalized_height, height);
+        let state = StateMachine::from_snapshot(keys.clone(), snap.state).unwrap();
+        state.validate_upgrade_history(height).unwrap();
+        state
+    };
+    save(&sm, 161, true);
+    let before = sm.state_root();
+    let payment = signed(&sm, 1, send(75));
+    sm.apply_transaction(&payment, sm.tx_context(162)).unwrap();
+    save(&sm, 162, false);
+    let mut recovered = reopen(161);
+    assert_eq!(recovered.state_root(), before);
+    let ctx = recovered.tx_context(162);
+    recovered.apply_transaction(&payment, ctx).unwrap();
+    assert_eq!(recovered.state_root(), sm.state_root());
+    save(&recovered, 162, true);
+    let mut tip = reopen(162);
+    assert_eq!(tip.asset_balance(2, B), Some(75));
+    assert_eq!(tip.asset_supply(2), Some(500));
+    assert!(tip.apply_transaction(&payment, ctx).is_err());
+    assert_eq!(tip.state_root(), sm.state_root());
+}
+
+#[test]
 fn signature_and_admission_failures_are_atomic() {
     let mut sm = fixture();
-    let ctx = sm.tx_context(1);
+    let ctx = sm.tx_context(161);
     let mut other = sm.clone().with_chain_id([0x11; 32]);
     let tx = signed(&sm, 0, create());
     let mut altered = tx.clone();
@@ -209,7 +273,7 @@ fn signature_and_admission_failures_are_atomic() {
     assert!(other.apply_transaction(&inactive, ctx).is_err());
     let mut insufficient_fee = tx.clone();
     insufficient_fee.tx.fee_cap = 9;
-    let kp = dev_keypair(0);
+    let kp = dev_validator_keypair(5);
     let payload = insufficient_fee.tx.signing_bytes(sm.chain_id());
     insufficient_fee.signature = kp.sign(&payload).0;
     assert!(matches!(
