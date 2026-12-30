@@ -60,3 +60,22 @@ This avoids copying all native accounts on these paths. It still hashes
 the entire state, exports complete snapshots, and copies other state such
 as secondary assets. ChainStore persistence and crash recovery are unchanged.
 The temporary memory journal is separate from durable signing records.
+
+## Streaming and snapshot allocation
+
+Root construction feeds the same canonical bytes, in order, into a single
+SHA3-256 digest. Native account rows flush the buffer at 32 KiB. The prefix
+can still exceed that threshold, and every account is still visited.
+Core tests compare against the prior sorted, one-buffer result.
+
+After a successful live or catch-up write, the runtime may return a cleared
+account vector to the engine. At most one allocation up to 64 MiB is retained.
+If the engine lock is busy the runtime drops the allocation. Export refills
+every entry from current state. Pending events own independent snapshots.
+This trades retained capacity for fewer allocations and page faults.
+
+On pull requests the workflow also runs the base and candidate examples
+on the same machine in old/new/new/old order. Each process measures six
+blocks per size and transfer count after two warmups. Compare medians of
+per-sample sums, report standalone probes separately and inspect replay
+and reopen results. No shadow writes are enabled for timing.

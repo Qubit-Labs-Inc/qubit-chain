@@ -37,6 +37,7 @@ fn run(rows: usize, transfers: u64, samples: u64) {
 
     // Discard two full warmup blocks. Signing and diagnostic probes are
     // outside the stage timers. Each sample extends the same durable chain.
+    let mut spare = Vec::new();
     for index in 0..samples + 2 {
         let height = index + 1;
         let mut block = Block {
@@ -64,7 +65,15 @@ fn run(rows: usize, transfers: u64, samples: u64) {
         block.header.state_root = root;
         certify(&mut block, state.chain_id());
         let (_, apply) = timed(|| state.apply_block(&block).unwrap());
-        let (snap, export) = timed(|| snapshot(&state, &block));
+        let (snap, export) = timed(|| {
+            qubit_core::ChainSnapshot::new(
+                height,
+                block.hash(),
+                state.export_snapshot_reusing(spare),
+                vec![],
+                vec![],
+            )
+        });
         let (_, commit) = timed(|| store.commit_block(&block, &snap).unwrap());
 
         let (copy, clone) = timed(|| state.clone());
@@ -80,6 +89,8 @@ fn run(rows: usize, transfers: u64, samples: u64) {
                 "{rows},{transfers},{height},{size},{preview},{apply},{export},{commit},{clone},{hash},{encode}"
             );
         }
+        spare = snap.state.accounts;
+        spare.clear();
         parent = block;
     }
     drop(store);

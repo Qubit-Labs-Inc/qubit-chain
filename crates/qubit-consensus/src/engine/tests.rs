@@ -2719,3 +2719,20 @@ fn staged_signer_keeps_restored_vote_and_proposal_decisions() {
     assert!(engine.commit_to_proposal([2; 32]));
     assert!(!engine.select_signer(&keys::dev_validator_keypair(0).public));
 }
+
+#[test]
+fn finalized_snapshots_reuse_capacity_without_reusing_state() {
+    let (sm, genesis) = dev_genesis();
+    let mut engine = ConsensusEngine::with_dev_genesis(0, sm, &genesis);
+    let mut stale = engine.finalized_snapshot();
+    let ptr = stale.state.accounts.as_ptr();
+    stale.state.accounts.reverse();
+    stale.state.accounts[0].1.nonce = u64::MAX;
+    engine.recycle_snapshot(stale);
+    let next = engine.finalized_snapshot();
+    assert_eq!(ptr, next.state.accounts.as_ptr());
+    assert_eq!(next, engine.chain_snapshot());
+    let outstanding = engine.finalized_snapshot();
+    assert_ne!(ptr, outstanding.state.accounts.as_ptr());
+    assert_eq!(next, outstanding);
+}

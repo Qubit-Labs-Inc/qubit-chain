@@ -153,7 +153,7 @@ impl ConsensusEngine {
         self.drop_applied_evidence();
         self.last_finalized_hash = block.hash();
         self.last_commit = block.commit_precommits.clone();
-        Ok(self.chain_snapshot())
+        Ok(self.finalized_snapshot())
     }
 
     /// Carry on from a verified state at `block`, skipping the blocks between.
@@ -242,7 +242,7 @@ impl ConsensusEngine {
         // this proposer's next proposal, so the snapshot must be taken while the
         // finalized state (including queued evidence) is still intact. The node
         // layer persists this atomically with the block.
-        let snapshot = self.chain_snapshot();
+        let snapshot = self.finalized_snapshot();
 
         let mut events = self.start_height(self.height + 1);
         events.push(ConsensusEvent::Finalized {

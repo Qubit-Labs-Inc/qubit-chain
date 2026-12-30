@@ -151,6 +151,7 @@ pub struct ConsensusEngine {
     prevotes: HashMap<ValidatorId, Vote>,
     precommits: HashMap<ValidatorId, Vote>,
     state: StateMachine,
+    snapshot_rows: Vec<(qubit_core::Address, qubit_core::Account)>,
     finalized_height: u64,
     last_finalized_hash: [u8; 32],
     mempool: Vec<SignedTransaction>,
@@ -234,6 +235,7 @@ impl ConsensusEngine {
             prevotes: HashMap::new(),
             precommits: HashMap::new(),
             state,
+            snapshot_rows: Vec::new(),
             finalized_height: 0,
             last_finalized_hash: [0u8; 32],
             mempool: Vec::new(),
@@ -406,10 +408,34 @@ impl ConsensusEngine {
     /// per-finalization snapshot and to record the genesis/head after a cold
     /// start or divergence rebuild.
     pub fn chain_snapshot(&self) -> ChainSnapshot {
+        self.snapshot_with(Vec::new())
+    }
+
+    /// Accept at most one cleared allocation after its event has been persisted.
+    /// A missed return, another pending event or a checkpoint only costs a refill.
+    pub fn recycle_snapshot(&mut self, snapshot: ChainSnapshot) {
+        let mut rows = snapshot.state.accounts;
+        rows.clear();
+        if rows.capacity()
+            <= 64 * 1024 * 1024 / std::mem::size_of::<(qubit_core::Address, qubit_core::Account)>()
+        {
+            self.snapshot_rows = rows;
+        }
+    }
+
+    fn finalized_snapshot(&mut self) -> ChainSnapshot {
+        let rows = std::mem::take(&mut self.snapshot_rows);
+        self.snapshot_with(rows)
+    }
+
+    fn snapshot_with(
+        &self,
+        rows: Vec<(qubit_core::Address, qubit_core::Account)>,
+    ) -> ChainSnapshot {
         ChainSnapshot::new(
             self.finalized_height,
             self.last_finalized_hash,
-            self.state.export_snapshot(),
+            self.state.export_snapshot_reusing(rows),
             self.pending_evidence.clone(),
             self.mempool.clone(),
         )

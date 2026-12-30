@@ -1312,31 +1312,35 @@ impl StateMachine {
             hash.encode(&mut buf);
         }
 
-        #[cfg(test)]
-        let start = buf.len();
-        // Address derives Ord on its sole [u8; 32] field. BTreeMap iteration
-        // already gives the canonical byte order used by snapshots.
+        // Batch boundaries must never enter the canonical byte stream.
+        // Keep the small-state path on a single buffer.
         (self.accounts.len() as u32).encode(&mut buf);
+        #[cfg(test)]
+        let mut reference = buf.clone();
+        let mut hash = qubit_crypto::hash::HashWriter::default();
         for (id, acct) in self.accounts.iter() {
             id.0.encode(&mut buf);
             acct.balance.encode(&mut buf);
             acct.nonce.encode(&mut buf);
+            if buf.len() >= 32 * 1024 {
+                hash.write(&buf);
+                buf.clear();
+            }
         }
-        // Check the previous wire order in every core fixture, including upgrades.
+        hash.write(&buf);
+        let root = hash.finish();
         #[cfg(test)]
         {
             let mut sorted: Vec<_> = self.accounts.iter().collect();
             sorted.sort_by_key(|(id, _)| id.0);
-            let mut expected = Vec::new();
-            (sorted.len() as u32).encode(&mut expected);
             for (id, acct) in sorted {
-                id.0.encode(&mut expected);
-                acct.balance.encode(&mut expected);
-                acct.nonce.encode(&mut expected);
+                id.0.encode(&mut reference);
+                acct.balance.encode(&mut reference);
+                acct.nonce.encode(&mut reference);
             }
-            assert!(buf[start..] == expected);
+            assert_eq!(root, hash256(&reference));
         }
-        hash256(&buf)
+        root
     }
 
     pub fn validator_bonded_stake(&self, id: ValidatorId) -> Result<Amount, CoreError> {
@@ -1460,11 +1464,16 @@ impl StateMachine {
     /// for downtime accounting). Persisting them directly lets a restarted node
     /// resume without re-applying its entire local history.
     pub fn export_snapshot(&self) -> StateSnapshot {
-        let accounts: Vec<(Address, Account)> = self
-            .accounts
-            .iter()
-            .map(|(a, acc)| (*a, acc.clone()))
-            .collect();
+        self.export_snapshot_reusing(Vec::new())
+    }
+
+    /// Reuse only allocation capacity. Always read every row from current state.
+    pub fn export_snapshot_reusing(&self, mut accounts: Vec<(Address, Account)>) -> StateSnapshot {
+        accounts.clear();
+        if accounts.capacity() < self.accounts.len() {
+            accounts.reserve_exact(self.accounts.len().saturating_add(64));
+        }
+        accounts.extend(self.accounts.iter().map(|(a, acc)| (*a, acc.clone())));
         let mut applied_evidence_hashes: Vec<[u8; 32]> =
             self.applied_evidence_hashes.iter().copied().collect();
         applied_evidence_hashes.sort();
@@ -1585,6 +1594,35 @@ impl StateMachine {
 mod tests {
     use super::*;
     use crate::codec::Decode;
+
+    #[test]
+    fn snapshot_refill_and_streaming_cross_batch_boundaries() {
+        let mut sm = StateMachine::new_for_network("qubit-devnet", ValidatorSetKeys::dev_derived());
+        let mut spare = Vec::new();
+        for i in 0..3000u64 {
+            let key = Address(hash256(&i.to_le_bytes()));
+            sm.insert_account(
+                key,
+                Account {
+                    balance: u128::from(i),
+                    nonce: i,
+                },
+            );
+            if matches!(i, 0 | 511 | 1023 | 2047 | 2999) {
+                // In core tests state_root also verifies against the old single buffer.
+                let root = sm.state_root();
+                let snapshot = sm.export_snapshot_reusing(spare);
+                assert_eq!(snapshot, sm.export_snapshot());
+                let restored =
+                    StateMachine::from_snapshot(ValidatorSetKeys::dev_derived(), snapshot.clone())
+                        .unwrap();
+                assert_eq!(root, restored.state_root());
+                spare = snapshot.accounts;
+                spare.reverse();
+                spare.push((key, Account::new(0)));
+            }
+        }
+    }
 
     #[test]
     fn the_root_changes_with_every_part_of_consensus_state() {

@@ -178,12 +178,17 @@ impl NodeRuntime {
 
     /// Dispatch helper binding the runtime's shared context.
     fn dispatch(&self, events: Vec<ConsensusEvent>) {
-        dispatch_events(
+        dispatch_recycling(
             &self.gossip,
             &self.peer_rpcs,
             &self.store,
             &self.registry,
             events,
+            |snapshot| {
+                if let Ok(mut engine) = self.consensus.try_lock() {
+                    engine.recycle_snapshot(snapshot);
+                }
+            },
         );
     }
 
@@ -389,6 +394,17 @@ pub fn dispatch_events(
     registry: &HealthRegistry,
     events: Vec<ConsensusEvent>,
 ) {
+    dispatch_recycling(gossip, peer_rpcs, store, registry, events, drop);
+}
+
+fn dispatch_recycling(
+    gossip: &GossipNode,
+    peer_rpcs: &[SocketAddr],
+    store: &ChainStore,
+    registry: &HealthRegistry,
+    events: Vec<ConsensusEvent>,
+    mut recycle: impl FnMut(qubit_core::ChainSnapshot),
+) {
     for event in finalized_first(events) {
         match event {
             ConsensusEvent::Broadcast(msg) => {
@@ -427,6 +443,7 @@ pub fn dispatch_events(
                     "block finalized"
                 );
                 record_slashing(registry, height, &block, &snapshot);
+                recycle(snapshot);
                 gossip.broadcast_finalized(&block);
             }
             ConsensusEvent::EnterRound { height, round } => {

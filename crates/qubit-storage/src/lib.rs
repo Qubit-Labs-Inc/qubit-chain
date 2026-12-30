@@ -44,6 +44,8 @@ macro_rules! db_err {
 
 mod history;
 mod rotation;
+#[cfg(feature = "shadow-accounts")]
+mod shadow;
 use history::{write_state_copy, STATE_TABLE};
 pub use history::{
     HistoryInfo, HistoryPolicy, StateCopy, DEFAULT_KEEP_BLOCKS, STATE_COPIES, STATE_COPY_EVERY,
@@ -282,7 +284,7 @@ impl ChainStore {
                 };
                 head
             };
-            if let Some(head) = stored_head {
+            if let Some(head) = &stored_head {
                 let height = block.header.height;
                 if height <= head.finalized_height {
                     let same = match blocks.get(height).map_err(db_err!("get block"))? {
@@ -311,6 +313,8 @@ impl ChainStore {
                 }
             }
 
+            #[cfg(not(feature = "shadow-accounts"))]
+            drop(stored_head);
             blocks
                 .insert(block.header.height, block_bytes.as_slice())
                 .map_err(db_err!("insert block"))?;
@@ -386,6 +390,11 @@ impl ChainStore {
                 .map_err(db_err!("read vote journal"))?;
             for key in finished {
                 journal.remove(key).map_err(db_err!("prune vote journal"))?;
+            }
+            #[cfg(feature = "shadow-accounts")]
+            {
+                drop(meta);
+                shadow::update(&write, stored_head.as_ref(), snapshot)?;
             }
         }
         write.commit().map_err(db_err!("commit write txn"))?;
@@ -550,6 +559,8 @@ impl ChainStore {
             meta.insert(VALIDATOR_SET_KEY, set_bytes.as_slice())
                 .map_err(db_err!("insert validator set"))?;
         }
+        #[cfg(feature = "shadow-accounts")]
+        shadow::update(&write, None, snapshot)?;
         write.commit().map_err(db_err!("commit write txn"))?;
         Ok(())
     }
