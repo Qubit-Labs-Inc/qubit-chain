@@ -27,6 +27,7 @@ pub struct Bootstrapped {
     pub engine: ConsensusEngine,
     pub store: Arc<ChainStore>,
     pub material: ValidatorKeyMaterial,
+    pub offline_authority: Option<qubit_crypto::DsaPublicKey>,
     pub validator_set: ValidatorSetKeys,
 }
 
@@ -38,9 +39,13 @@ pub fn bootstrap_engine(
     network: &NetworkOptions,
     join: bool,
 ) -> Result<Bootstrapped, String> {
+    let db_path = data_dir.join(format!("validator-{validator_id}.redb"));
+    let delegated = matches!(key_mode, KeyMode::Delegated { .. });
+    if delegated && !db_path.is_file() {
+        return Err("offline authority requires the existing validator database".into());
+    }
     std::fs::create_dir_all(data_dir)
         .map_err(|e| format!("create data dir {}: {e}", data_dir.display()))?;
-    let db_path = data_dir.join(format!("validator-{validator_id}.redb"));
     let store = Arc::new(ChainStore::open(&db_path).map_err(|e| format!("open store: {e}"))?);
 
     let material = keys::resolve_material(key_mode, validator_id)?;
@@ -54,13 +59,20 @@ pub fn bootstrap_engine(
             let persisted = store
                 .load_validator_set()
                 .map_err(|e| format!("load validator-set: {e}"))?;
+            if delegated && persisted.is_none() {
+                return Err("missing embedded validator set for delegated restart".into());
+            }
             let validator_set = reconcile_validator_set(persisted, external)?;
-            check_identity(&validator_set, validator_id, &material, join)?;
+            if !delegated {
+                check_identity(&validator_set, validator_id, &material, join)?;
+            } else if !join && !validator_set.contains(validator_id) {
+                return Err("unknown genesis validator".into());
+            }
 
             let height = snapshot.finalized_height;
             // Tip-only integrity check: refuse a torn store, but do NOT load
             // 0..=height into RAM (ML-DSA commit certs make that O(height) GiB).
-            let tip_commit = match store
+            let (tip_commit, tip_root) = match store
                 .load_block(height)
                 .map_err(|e| format!("load tip block {height}: {e}"))?
             {
@@ -72,7 +84,7 @@ pub fn bootstrap_engine(
                         ));
                     }
                     // The next proposal must carry this block's commit.
-                    tip.commit_precommits
+                    (tip.commit_precommits, tip.header.state_root)
                 }
                 None => {
                     return Err(format!(
@@ -96,6 +108,33 @@ pub fn bootstrap_engine(
             if join {
                 engine = engine.as_outsider();
             }
+            let offline_authority = if let KeyMode::Delegated { authority, .. } = key_mode {
+                if engine.state().state_root() != tip_root {
+                    return Err("delegated snapshot does not match finalized state root".into());
+                }
+                let next = height.checked_add(1).ok_or("invalid finalized height")?;
+                let key = engine
+                    .state()
+                    .active_set_at(next)
+                    .and_then(|set| {
+                        set.members.iter().find(|m| {
+                            qubit_network::NodeId::from_public_key(&qubit_crypto::DsaPublicKey(
+                                m.key,
+                            )) == *authority
+                        })
+                    })
+                    .ok_or("offline authority has no active seat")?
+                    .key;
+                let genesis_id =
+                    (0..validator_set.len()).find(|i| validator_set.dsa(*i as u8).0 == key);
+                if genesis_id != (!join).then_some(validator_id as usize) {
+                    return Err("offline authority does not match --id or --join".into());
+                }
+                engine = engine.resume_delegated(key)?;
+                Some(qubit_crypto::DsaPublicKey(key))
+            } else {
+                None
+            };
             // Reload what this validator already signed for the live height, so
             // the restart cannot sign a different vote for the same round.
             let saved = store
@@ -112,9 +151,11 @@ pub fn bootstrap_engine(
                 engine,
                 store,
                 material,
+                offline_authority,
                 validator_set,
             })
         }
+        None if delegated => Err("delegated restart requires a finalized snapshot".into()),
         None => {
             let validator_set = external.ok_or_else(|| {
                 "no validator-set available for genesis: durable store is empty and no \
@@ -132,6 +173,9 @@ pub fn bootstrap_engine(
             // are derived from public constants, so on a real network anyone
             // could spend them.
             let (state, genesis_block) = match key_mode {
+                KeyMode::Delegated { .. } => {
+                    unreachable!("delegated startup cannot initialize genesis")
+                }
                 KeyMode::File {
                     genesis: Some(path),
                     ..
@@ -172,6 +216,7 @@ pub fn bootstrap_engine(
                 engine,
                 store,
                 material,
+                offline_authority: None,
                 validator_set,
             })
         }
@@ -288,6 +333,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn delegated_restart_never_creates_a_chain_or_signer() {
+        let dir = tmp_dir("delegated");
+        let data = dir.join("data");
+        let signer = dir.join("signer");
+        let mode = KeyMode::Delegated {
+            authority: qubit_network::NodeId::from_public_key(
+                ValidatorSetKeys::dev_derived().dsa(0),
+            ),
+            signer: signer.clone(),
+            validator_set: dir.join("absent"),
+            genesis: None,
+        };
+        let resume = || bootstrap_engine(0, &data, &mode, &NetworkOptions::default(), false);
+        assert!(resume()
+            .err()
+            .unwrap()
+            .contains("existing validator database"));
+        assert!(!data.exists());
+        std::fs::create_dir(&data).unwrap();
+        drop(ChainStore::open(data.join("validator-0.redb")).unwrap());
+        assert!(resume()
+            .err()
+            .unwrap()
+            .contains("cannot load delegated signer"));
+        assert!(!signer.exists());
+        ValidatorKeyMaterial::generate().write(&signer).unwrap();
+        assert!(resume().err().unwrap().contains("finalized snapshot"));
+        drop(
+            bootstrap_engine(0, &data, &KeyMode::dev(), &NetworkOptions::default(), false).unwrap(),
+        );
+        assert!(resume().is_err(), "genesis has no delegated signer");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     // Task 1: a node whose local key-file pubkey is absent from its

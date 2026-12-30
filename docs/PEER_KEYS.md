@@ -1,6 +1,6 @@
 # Rehearsing an independent gossip key
 
-This is an opt-in operator configuration for a private rehearsal network. It changes the authenticated gossip identity and the peer that counts toward connectivity. The validator's registry key, signed votes, reward address, slashing history and signing journal keep their existing meanings. Production consensus rotation remains disabled. Bootstrap still loads the authority secret. A compromised validator host can still access it.
+This is an opt-in operator configuration for a private rehearsal network. It changes the authenticated gossip identity and the peer that counts toward connectivity. The validator's registry key, signed votes, reward address, slashing history and signing journal keep their existing meanings. Production consensus rotation remains disabled. The normal bootstrap path still loads the authority secret. A compromised validator host can still access it.
 
 ## Provision the keys
 
@@ -25,3 +25,20 @@ Each inspection prints one public node ID on stdout and a short fingerprint on s
 ## Automated check
 
 Build with `cargo build --release --locked -p qubit-node` and run `python3 scripts/rehearse-peer-keys.py`. Leave four loopback ports free at each of 33000, 34000, 35000 and 36000. The script generates a disposable genesis, rejects a mismatched peer file, starts one mapped validator and three legacy identities, then changes the mapped key and restarts on the same data. It checks seat continuity, certificate participation and agreement on block hashes and state roots.
+
+## Offline authority restart in the rotation fixture
+
+Only the [disposable rotation rehearsal](VALIDATOR_ROTATION.md) enables delegation. The public network has no active assignment for this mode. Keep all existing testnet startup settings.
+
+After the fixture finalizes the assignment, stop the validator and preserve the original database, validator ID, join mode, vote journal and proposal journal. Use the original authority **node ID** from the verified peer mapping. An account address, a seat number and a peer key fingerprint cannot identify the authority here. Keep the private authority file off the restarted host. Supply these additional arguments on the same validator data directory.
+
+```sh
+--offline-authority "$AUTHORITY_NODE_ID" \
+--peer-bindings /path/to/pins \
+--peer-key-file /path/to/gossip.key \
+--consensus-key-file /path/to/delegated.key
+```
+
+Omit `--dev-keys` and `--key-file`. This mode ignores `QUBIT_KEY_FILE`. It never generates a signer. It checks the locally persisted tip and state root, resolves the authority in the next active set, and checks the assigned signer before networking starts. A missing seat or mismatched signer stops startup. A later signer change without the new key stops voting. A delegated restart can load only one consensus key at a time.
+
+The local database and journals remain trusted. These checks cannot detect rollback of the entire directory. Never copy a live signing database to a second validator, delete the journal or restore an older snapshot to bypass a failed check. This rehearsal covers restart after delegation. Initial enrollment, offline transaction signing, remote signing and secure erasure remain separate work.

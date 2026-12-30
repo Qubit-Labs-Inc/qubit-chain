@@ -1,6 +1,8 @@
 """Run four disposable validators. No testnet data or operator keys."""
 import hashlib
 import json
+import os
+import re
 from pathlib import Path
 import shutil
 import subprocess as sp
@@ -74,15 +76,26 @@ def api(i=0, path="upgrades"):
 def rehearse(work, old, new, manifests):
     nodes = {}
 
-    def start(i, binary, staged=False):
+    def start(i, binary, staged=False, offline=None):
         peers = ",".join(f"127.0.0.1:{33000+j}" for j in IDS if j != i)
-        args = [binary, "--id", str(i), "--dev-keys", "--data-dir", f"data{i}",
-                "--listen", f"127.0.0.1:{33000+i}", "--peers", peers,
-                "--staking-from", "1", "--epoch-blocks", str(EPOCH), "--min-block-seconds", "0"]
-        if staged:
-            args.extend(["--consensus-key-file", "incoming.key"])
+        args = [binary, "--id", str(i), "--data-dir", f"data{i}",
+                "--listen", f"127.0.0.1:{33000+i}", "--peers", peers, "--min-block-seconds", "0"]
+        env = dict(os.environ, QBT_LOG="info", QUBIT_KEY_FILE=str(work / "absent.key"),
+                   QUBIT_VALIDATOR_SET=str(work / "absent.set"))
+        if offline:
+            args.extend(["--peer-bindings", "pins"])
+        if offline and i == 0:
+            args.extend(["--offline-authority", offline, "--peer-key-file", "peer.key",
+                         "--consensus-key-file", "incoming.key"])
+            wrong = sp.run([*args[:-1], "peer.key"], cwd=work, capture_output=True,
+                           env=env, timeout=15)
+            assert wrong.returncode and b"does not match finalized delegation" in wrong.stdout + wrong.stderr
+        else:
+            args.extend(["--dev-keys", "--staking-from", "1", "--epoch-blocks", str(EPOCH)])
+            if staged:
+                args.extend(["--consensus-key-file", "incoming.key"])
         with (work / f"node{i}.log").open("ab") as log:
-            nodes[i] = sp.Popen(args, cwd=work, stdout=log, stderr=log)
+            nodes[i] = sp.Popen(args, cwd=work, env=env, stdout=log, stderr=log)
 
     def stop(i):
         proc = nodes.pop(i)
@@ -106,6 +119,20 @@ def rehearse(work, old, new, manifests):
                 pass
             time.sleep(.05)
         raise TimeoutError(api())
+
+    def verify_proposal(mode):
+        until(lambda s: api(0, "status")["local_seat"] == seat)
+        checked = max(api(i)["height"] for i in IDS)
+        until(lambda s: s["height"] > checked and api(0, "status")["local_seat"] == seat)
+        checked = max(api(i)["height"] for i in IDS)
+        for h in range(checked+1, checked+101):
+            until(lambda s: s["height"] >= h+1)
+            block = api(1, f"blocks/{h}")
+            if block["proposer"] == addrs[0] and seat in block["signer_seats"]:
+                agree(h)
+                print("PASS", mode, "signer proposed at", h, "four matching roots and hashes", flush=True)
+                return
+        raise RuntimeError("no post-restart proposal")
 
     def agree(height):
         until(lambda s: all(api(i)["height"] >= height for i in IDS))
@@ -152,18 +179,25 @@ def rehearse(work, old, new, manifests):
         print("Missing signer followed without voting", flush=True)
         stop(0)
         start(0, new, True)
-        until(lambda s: api(0, "status")["local_seat"] == seat)
-        checked = max(api(i)["height"] for i in IDS)
-        until(lambda s: s["height"] > checked and api(0, "status")["local_seat"] == seat)
-        checked = max(api(i)["height"] for i in IDS)
-        for h in range(checked+1, checked+101):
-            until(lambda s: s["height"] >= h+1)
-            block = api(1, f"blocks/{h}")
-            if block["proposer"] == addrs[0] and seat in block["signer_seats"]:
-                agree(h)
-                print("PASS restarted signer proposed at", h, "four matching roots and hashes", flush=True)
-                return
-        raise RuntimeError("no post-restart proposal")
+        verify_proposal("staged")
+        # Switch the authenticated peer on every replica. The restarting
+        # validator must resolve its authority from public state alone.
+        for i in IDS:
+            stop(i)
+        authority = re.search(r"node_id[^\n]*?([a-f0-9]{64})", (work / "node0.log").read_text())[1]
+        sp.run([new, "key", "generate", "--key-file", "peer.key"], cwd=work, check=True)
+        peer = sp.check_output([new, "key", "inspect", "--key-file", "peer.key"],
+                               cwd=work, text=True).strip()
+        (work / "pins").write_text(f"{authority} {peer}\n")
+        for i in IDS:
+            start(i, new, offline=authority)
+        verify_proposal("offline-authority")
+        assert not (work / "absent.key").exists()
+        assert peer in (work / "node0.log").read_text()
+    except Exception:
+        for log in work.glob("node*.log"):
+            print(log.name, log.read_text()[-800:])
+        raise
     finally:
         for i in list(nodes):
             stop(i)
