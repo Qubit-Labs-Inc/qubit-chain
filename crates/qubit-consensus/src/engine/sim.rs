@@ -121,6 +121,8 @@ pub(super) enum Payload {
 /// Returns `true` to drop a message: `(from, to, payload, now_ms)`.
 pub(super) type DropFilter = Box<dyn FnMut(usize, usize, &Payload, u64) -> bool>;
 
+pub(super) type Delay = fn(usize, usize, &Payload) -> u64;
+
 pub(super) struct Sim {
     pub engines: Vec<ConsensusEngine>,
     pub now: u64,
@@ -137,6 +139,8 @@ pub(super) struct Sim {
     /// Adversarial scheduler hook: return `true` to drop a message. Receives
     /// `(from, to, payload, now_ms)`. Models an attacker who controls the network.
     pub filter: Option<DropFilter>,
+    pub extra_delay: Option<Delay>,
+    pub finalized_first: bool,
     pub violations: Vec<String>,
     /// Per engine: height -> proposal hash it finalized.
     pub finalized: Vec<BTreeMap<u64, [u8; 32]>>,
@@ -197,6 +201,8 @@ impl Sim {
             down: HashSet::new(),
             byz: HashSet::new(),
             filter: None,
+            extra_delay: None,
+            finalized_first: false,
             violations: Vec::new(),
             finalized: vec![BTreeMap::new(); n],
             journals,
@@ -364,7 +370,11 @@ impl Sim {
     }
 
     /// Turn engine output into network traffic and record safety facts.
-    fn route(&mut self, from: usize, events: Vec<ConsensusEvent>) {
+    fn route(&mut self, from: usize, mut events: Vec<ConsensusEvent>) {
+        if self.finalized_first {
+            // Mirror the node runtime's stable partition for latency experiments.
+            events.sort_by_key(|event| !matches!(event, ConsensusEvent::Finalized { .. }));
+        }
         for event in events {
             match event {
                 ConsensusEvent::Broadcast(msg) => {
@@ -407,7 +417,8 @@ impl Sim {
         };
         for _ in 0..copies {
             let delay = self.rng.range(self.net.min_delay_ms, self.net.max_delay_ms);
-            self.push(self.now + delay, to, payload.clone());
+            let extra = self.extra_delay.map_or(0, |f| f(from, to, &payload));
+            self.push(self.now + delay + extra, to, payload.clone());
         }
     }
 

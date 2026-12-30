@@ -8,6 +8,45 @@
 use std::fmt::Write as _;
 
 use super::NodeHealth;
+use qubit_consensus::engine::Participation;
+
+pub(super) fn render_with_participation(h: &NodeHealth, p: Participation) -> String {
+    let mut s = render(h);
+    for (name, help, value) in [
+        (
+            "included",
+            "Local seats included in the next block's parent certificate",
+            p.included,
+        ),
+        (
+            "omitted_after_vote",
+            "Omissions despite a matching local precommit",
+            p.omitted_after_vote,
+        ),
+        (
+            "omitted_before_vote",
+            "Omissions with no locally observed precommit before finality",
+            p.omitted_before_vote,
+        ),
+        (
+            "omitted_other_vote",
+            "Omissions with a nonmatching last local precommit",
+            p.omitted_other_vote,
+        ),
+        (
+            "late_votes_accepted",
+            "Additional precommits accepted after local finality",
+            p.late_votes_accepted,
+        ),
+    ] {
+        let metric = format!("{NS}_participation_{name}_total");
+        let _ = writeln!(
+            s,
+            "# HELP {metric} {help}\n# TYPE {metric} counter\n{metric} {value}"
+        );
+    }
+    s
+}
 
 const NS: &str = "qubit";
 
@@ -186,6 +225,30 @@ mod tests {
     use super::*;
     use crate::observe::{RecentSlash, ValidatorStatus};
     use qubit_core::VALIDATOR_COUNT;
+
+    #[test]
+    fn participation_counters_are_separate_from_wire_health() {
+        let body = render_with_participation(
+            &health(),
+            Participation {
+                included: 10,
+                omitted_after_vote: 2,
+                omitted_before_vote: 3,
+                omitted_other_vote: 4,
+                late_votes_accepted: 5,
+            },
+        );
+        for (name, value) in [
+            ("included", 10),
+            ("omitted_after_vote", 2),
+            ("omitted_before_vote", 3),
+            ("omitted_other_vote", 4),
+            ("late_votes_accepted", 5),
+        ] {
+            let metric = format!("qubit_participation_{name}_total");
+            assert!(body.contains(&format!("# TYPE {metric} counter\n{metric} {value}\n")));
+        }
+    }
 
     fn health() -> NodeHealth {
         NodeHealth {

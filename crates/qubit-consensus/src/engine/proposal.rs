@@ -177,6 +177,7 @@ impl ConsensusEngine {
             validator: self.validator,
         };
         let signed = self.sign_vote(&vote);
+        self.observer.signed(&vote);
         self.record_precommit(signed.clone());
         let mut events = vec![ConsensusEvent::Broadcast(ConsensusMessage::Vote(signed))];
         events.extend(self.try_commit());

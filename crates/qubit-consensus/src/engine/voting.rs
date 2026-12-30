@@ -39,6 +39,7 @@ impl ConsensusEngine {
         {
             return;
         }
+        self.observer.late(vote);
         self.last_commit.push(signed);
         self.last_commit.sort_by_key(|s| s.vote.validator);
     }
@@ -214,6 +215,11 @@ impl ConsensusEngine {
             }
         }
 
+        if !self.signed_precommits.contains_key(&vote.validator) && vote.validator != self.validator
+        {
+            tracing::trace!(target: "qubit_participation",height=vote.height,round=vote.round,
+                seat=vote.validator,elapsed_us=self.observer.elapsed_us(), "peer precommit recorded");
+        }
         self.precommits.insert(vote.validator, vote);
         self.signed_precommits.insert(signed.vote.validator, signed);
     }

@@ -75,7 +75,10 @@ fn handle(
         "/metrics" => Response {
             code: 200,
             content_type: "text/plain; version=0.0.4",
-            body: metrics::render(&snapshot(consensus, registry)),
+            body: {
+                let (health, counts) = super::with_participation(consensus, registry);
+                metrics::render_with_participation(&health, counts)
+            },
         },
         "/healthz" => {
             let health = snapshot(consensus, registry);
