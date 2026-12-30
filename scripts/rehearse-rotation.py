@@ -46,24 +46,23 @@ def build(work):
     patch(migration, "cfg!(test) && *id == [0xad; 32]", "*id != TESTNET_ID")
     patch(core / "snapshot.rs", "cfg!(test) && schema_version == ROTATION_SCHEMA",
           "schema_version == ROTATION_SCHEMA")
-    # The demo wallet co-signs using two temporary keys, only in this copy.
-    wallet = node / "wallet.rs"
-    patch(wallet, '"set-name" | "propose-upgrade"', '"rotate-fixture" | "set-name" | "propose-upgrade"')
-    patch(wallet, 'let body = match command {', '''let body = match command {
-        "rotate-fixture" => {
-            use qubit_core::rotation::{Role, RotationContext, RotationProof};
-            let from=flags.signer()?.dsa;
-            let next=qubit_core::ValidatorKeyMaterial::load(std::path::Path::new("incoming.key"))
-                .map_err(|_|"fixture key missing")?.dsa;
-            let first=flags.need("first")?.parse().map_err(|_|"height")?;
-            let ctx=RotationContext{chain_id:rpc::rpc_get_chain_info(flags.rpc()?)?.chain_id,
-                authority:from.public.clone(),current:from.public.clone(),generation:0,effective_height:first};
-            let proof=RotationProof{
-                incoming:next.public.clone(),
-                authorization:from.sign(&ctx.signing_bytes(&next.public,Role::Authority)),
-                possession:next.sign(&ctx.signing_bytes(&next.public,Role::Incoming))};
-            TxBody::RotateSigner{first,proof:Box::new(proof)}
-        }''')
+    # Only the disposable binary can materialize a dev key or relay the
+    # verified file. The offline commands run unchanged in both builds.
+    patch(node / "wallet.rs", '        "address" => wallet_address(&flags),', '''
+        "fixture-key" => ValidatorKeyMaterial::dev_derived(0)
+            .write(std::path::Path::new("authority.key")).map_err(|_|"fixture key".into()),
+        "fixture-relay" => {
+            use qubit_core::Decode;
+            let bytes=std::fs::read("rotation.tx").map_err(|_|"fixture transaction")?;
+            let (tx,n)=SignedTransaction::decode(&bytes).map_err(|_|"fixture decode")?;
+            if n!=bytes.len() || !matches!(tx.tx.body,TxBody::RotateSigner{..}) {
+                return Err("expected rotation".into());
+            }
+            rpc::rpc_submit_tx(flags.rpc()?, &tx)?;
+            println!("{}",hex_encode(&tx.hash()));
+            Ok(())
+        }
+        "address" => wallet_address(&flags),''')
     new = compile_node("after")
     return old, new, core / "state"
 
@@ -140,7 +139,17 @@ def rehearse(work, old, new, manifests):
         assert len({(b["hash"], b["state_root"]) for b in copies}) == 1
         return copies[0]
 
-    sp.run([new, "key", "generate", "--key-file", "incoming.key"], cwd=work, check=True)
+    def offline(*args):
+        return sp.check_output([new, "rotation", *args], cwd=work, text=True).strip()
+
+    wallet("fixture-key")
+    sp.run([new, "key", "generate", "--key-file", "backup.key"], cwd=work, check=True)
+    for role, source in [("authority", "authority.key"), ("incoming", "backup.key")]:
+        public = sp.check_output([new, "key", "export-pubkey", "--key-file", source], cwd=work)
+        (work / f"{role}.pub").write_bytes(public)
+    offline("restore", "--key-file", "backup.key", "--public-file", "incoming.pub",
+            "--out", "incoming.key")
+    (work / "backup.key").unlink()
     try:
         for i in IDS:
             start(i, old if i == 3 else new, i == 0)
@@ -167,7 +176,21 @@ def rehearse(work, old, new, manifests):
         agree(target)
         s = until(lambda s: 1 <= s["height"] % EPOCH <= EPOCH//2)
         first = ((s["height"]-1)//EPOCH+1)*EPOCH+1
-        print("Rotating at", first, wallet("rotate-fixture", "--dev-validator", "0", "--first", str(first)), flush=True)
+        status = api(0, "status")
+        nonce = api(0, f"accounts/{addrs[0]}")["nonce"]
+        context = ["--authority-pub", "authority.pub", "--current-pub", "authority.pub",
+                   "--incoming-pub", "incoming.pub", "--chain-id", status["chain_id"],
+                   "--generation", "0", "--first", str(first)]
+        cost = ["--nonce", str(nonce), "--fee-cap", str(2 * int(status["base_fee"])), "--tip", "0"]
+        offline("prove", *context, "--key-file", "incoming.key", "--out", "possession")
+        signed = offline("sign", *context, *cost, "--proof", "possession",
+                         "--key-file", "authority.key", "--out", "rotation.tx")
+        (work / "authority.key").unlink()
+        verified = offline("verify", *context, *cost, "--tx", "rotation.tx")
+        assert signed == verified
+        submitted = wallet("fixture-relay")
+        assert submitted == verified.split("=")[-1]
+        print("Rotating at", first, verified, flush=True)
         agree(first-1)
         agree(first)
         seat = api(0, "status")["local_seat"]

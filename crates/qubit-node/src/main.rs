@@ -250,6 +250,13 @@ fn main() {
         println!("qubit-node {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    if args.get(1).is_some_and(|arg| arg == "rotation") {
+        if let Err(e) = wallet::rotation::run(&args[2..]) {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.len() >= 2 && args[1] == "key" {
         if let Err(e) = keys::run_key_subcommand() {
             eprintln!("error: {e}");
