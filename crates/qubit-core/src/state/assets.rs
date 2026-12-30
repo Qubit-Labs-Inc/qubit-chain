@@ -151,5 +151,8 @@ impl<const CAP: Amount> Ledger<CAP> {
     }
 }
 
+// Exercise the proposed registry without changing any live state or wire format.
+#[cfg(test)]
+mod issued;
 #[cfg(test)]
 mod tests;
