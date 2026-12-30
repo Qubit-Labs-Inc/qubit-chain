@@ -29,7 +29,13 @@ pub(crate) const REHEARSAL: bool = cfg!(any(test, feature = "token-rehearsal"));
 mod assets;
 #[cfg(feature = "token-rehearsal")]
 pub mod token_rehearsal;
-pub use assets::issued::Metadata as TokenMetadata;
+pub use assets::issued::{Metadata as TokenMetadata, TokenInfo};
+
+/// Only the offline rehearsal network has a token release. A version number
+/// obtained from a different RPC network is insufficient authorization.
+pub fn token_network(chain_id: &[u8; 32], version: u32) -> bool {
+    StateMachine::rotation_fixture(chain_id) && version == upgrades::V10
+}
 mod epoch;
 pub mod metadata;
 mod migration;

@@ -5,6 +5,7 @@
 //! otherwise, so a tool can run beside any node and depends on nobody else's.
 
 mod json;
+mod tokens;
 
 use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex};
@@ -110,6 +111,11 @@ impl Api {
         let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
         match parts.as_slice() {
             ["v1", "status"] => self.status(),
+            ["v1", "assets"] => self.tokens(query),
+            ["v1", "assets", id] if query.is_empty() => self.token(id, None),
+            ["v1", "assets", id, "balances", owner] if query.is_empty() => {
+                self.token(id, Some(owner))
+            }
             ["v1", "pool"] => {
                 let engine = self.consensus.lock().unwrap();
                 let pool = engine
@@ -502,6 +508,7 @@ fn transaction_json(signed: &SignedTransaction) -> Json {
             "name",
             match &tx.body {
                 TxBody::SetValidatorName { name } => name.as_str().into(),
+                TxBody::CreateAsset { metadata, .. } => metadata.name().into(),
                 _ => Json::null(),
             },
         ),
