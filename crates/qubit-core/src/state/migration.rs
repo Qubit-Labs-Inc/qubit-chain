@@ -4,8 +4,8 @@
 use super::{CoreError, ProtocolSchedule, StateMachine, STAKING_VERSION};
 
 use super::upgrades::{
-    v4_release, v5_release, v6_release, v7_release, v8_release, v9_release, Approval, Upgrades,
-    GOVERNANCE_VERSION as LIVE_VERSION, V4, V5, V6, V7, V8, V9,
+    v10_release, v4_release, v5_release, v6_release, v7_release, v8_release, v9_release, Approval,
+    Upgrades, GOVERNANCE_VERSION as LIVE_VERSION, V10, V4, V5, V6, V7, V8, V9,
 };
 const TESTNET_ID: [u8; 32] = [
     0xaf, 0x0b, 0x09, 0xbe, 0xeb, 0xb1, 0x56, 0x7b, 0xc3, 0x3b, 0xc6, 0x88, 0x0b, 0x0d, 0xbb, 0x0f,
@@ -51,7 +51,7 @@ impl StateMachine {
                 }
                 return match self.protocol_version_at(height) {
                     LIVE_VERSION => true,
-                    version @ (V4 | V5 | V6 | V7 | V8 | V9) => {
+                    version @ (V4 | V5 | V6 | V7 | V8 | V9 | V10) => {
                         let (receipt, digest) = if version == V4 {
                             (&self.upgrades.v4, v4_release())
                         } else if version == V5 {
@@ -60,6 +60,12 @@ impl StateMachine {
                             (&self.upgrades.v6, v6_release())
                         } else if version == V7 {
                             (&self.upgrades.v7, v7_release())
+                        } else if version == V10 {
+                            if !Self::rotation_fixture(&self.chain_id) || self.upgrades.v9.is_none()
+                            {
+                                return false;
+                            }
+                            (&self.upgrades.v10, v10_release())
                         } else if version == V9 {
                             if !Self::rotation_fixture(&self.chain_id) {
                                 return false;
@@ -128,6 +134,7 @@ impl StateMachine {
             (&self.upgrades.v7, V7, v7_release),
             (&self.upgrades.v8, V8, v8_release),
             (&self.upgrades.v9, V9, v9_release),
+            (&self.upgrades.v10, V10, v10_release),
         ] {
             if let Some(a) = receipt {
                 let &(prior, parent) = expected.last().unwrap();
@@ -187,6 +194,12 @@ impl StateMachine {
                 V9 if self.upgrades.v9.is_none() && Self::rotation_fixture(&self.chain_id) => {
                     v9_release()
                 }
+                V10 if self.upgrades.v10.is_none() && Self::rotation_fixture(&self.chain_id) => {
+                    v10_release()
+                }
+                V10 if self.upgrades.v10.is_none() => {
+                    return Err(CoreError::UpgradeRequired { height, version })
+                }
                 V9 if self.upgrades.v9.is_none() => {
                     return Err(CoreError::UpgradeRequired { height, version })
                 }
@@ -201,6 +214,7 @@ impl StateMachine {
                 v6: self.upgrades.v6.take(),
                 v7: self.upgrades.v7.take(),
                 v8: self.upgrades.v8.take(),
+                v9: self.upgrades.v9.take(),
                 ..Default::default()
             };
             match version {
@@ -217,6 +231,7 @@ impl StateMachine {
                 }
                 V8 => next.v8 = Some(approval),
                 V9 => next.v9 = Some(approval),
+                V10 => next.v10 = Some(approval),
                 _ => unreachable!(),
             }
             self.upgrades = next;

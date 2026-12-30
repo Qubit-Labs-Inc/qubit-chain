@@ -56,7 +56,9 @@ fn restart(sm: &StateMachine, h: u64) -> StateMachine {
     let snap = ChainSnapshot::new(h, [1; 32], sm.export_snapshot(), vec![], vec![]);
     assert_eq!(
         snap.schema_version,
-        if sm.upgrades.v9.is_some() {
+        if sm.upgrades.v10.is_some() {
+            19
+        } else if sm.upgrades.v9.is_some() {
             18
         } else if sm.upgrades.v8.is_some() {
             17
@@ -540,6 +542,62 @@ fn v6_signed_transfers_charge_native_fees_and_reject_replay_atomically() {
         assert!(node.account(&recipient).is_none());
     }
     assert_eq!(restart(&sm, 82).state_root(), replay.state_root());
+}
+
+pub(super) fn token_parent(release: [u8; 32], voters: u8) -> StateMachine {
+    let mut sm = canonical_rotation_tests::scheduled(upgrades::v9_release());
+    sm.migrate_for_block(141).unwrap();
+    let proposal = submit(
+        &mut sm,
+        0,
+        142,
+        TxBody::ProposeUpgrade {
+            version: upgrades::V10,
+            release,
+            first: 161,
+        },
+    )
+    .unwrap();
+    for id in 0..voters {
+        submit(&mut sm, id, 143, TxBody::UpgradeReady { proposal }).unwrap();
+    }
+    sm.settle_staking(150, upgrades::V9).unwrap();
+    sm = restart(&sm, 150);
+    sm.settle_staking(160, upgrades::V9).unwrap();
+    restart(&sm, 160)
+}
+
+#[test]
+fn token_upgrade_requires_quorum_and_matching_release() {
+    let mut minority = token_parent(upgrades::v10_release(), 2);
+    minority.migrate_for_block(161).unwrap();
+    assert_eq!(minority.protocol_version_at(161), upgrades::V9);
+    assert!(minority.upgrades.v10.is_none());
+
+    let mut wrong = token_parent([42; 32], 3);
+    let before = wrong.export_snapshot();
+    assert!(!wrong.supports_height(161));
+    assert!(wrong.migrate_for_block(161).is_err());
+    assert_eq!(before, wrong.export_snapshot());
+
+    let mut sm = token_parent(upgrades::v10_release(), 3);
+    let mut replay = restart(&sm, 160);
+    assert!(sm.supports_height(161));
+    let mut expected = sm.export_snapshot();
+    let proposal = expected.upgrades.scheduled.take().unwrap();
+    expected.upgrades.proposals.clear();
+    expected.upgrades.votes.clear();
+    expected.upgrades.v10 = Some(upgrades::Approval {
+        proposal,
+        release: upgrades::v10_release(),
+        first: 161,
+    });
+    sm.migrate_for_block(161).unwrap();
+    assert_eq!(expected, sm.export_snapshot());
+    replay.migrate_for_block(161).unwrap();
+    assert_eq!(sm.state_root(), restart(&replay, 161).state_root());
+    sm.settle_staking(170, upgrades::V10).unwrap();
+    assert!(restart(&sm, 170).upgrades.v10.is_some());
 }
 
 #[path = "pool_tests.rs"]

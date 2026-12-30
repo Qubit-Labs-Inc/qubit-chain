@@ -468,6 +468,8 @@ name = "qubit-core"
 version = "0.3.0"
 dependencies = [
  "qubit-crypto",
+ "redb",
+ "tempfile",
 ]
 
 [[package]]

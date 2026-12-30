@@ -28,7 +28,7 @@ const LEGACY_SCHEMA: u32 = 11;
 
 fn schema(state: &StateSnapshot) -> u32 {
     #[cfg(test)]
-    if state.chain_id == crate::state::TOKEN_FIXTURE {
+    if state.upgrades.v10.is_some() {
         return TOKEN_SCHEMA;
     }
     if state.upgrades.v9.is_some() {

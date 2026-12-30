@@ -98,7 +98,7 @@ impl Encode for StateSnapshot {
             }
         }
         #[cfg(test)]
-        if self.chain_id == super::TOKEN_FIXTURE {
+        if self.upgrades.v10.is_some() {
             self.issued.encode(out);
         }
     }
@@ -243,7 +243,7 @@ impl Decode for StateSnapshot {
             Default::default()
         };
         #[cfg(test)]
-        let issued = if chain_id == super::TOKEN_FIXTURE {
+        let issued = if upgrades.v10.is_some() {
             let (registry, n) = super::assets::issued::TokenRegistry::decode(&buf[off..])?;
             off += n;
             registry

@@ -2,7 +2,7 @@ use super::*;
 use crate::state::view_tests::{block_at, certify, rotation::request};
 use crate::{Block, Checkpoint};
 
-fn scheduled(release: [u8; 32]) -> StateMachine {
+pub(super) fn scheduled(release: [u8; 32]) -> StateMachine {
     let mut sm = pool_tests::parent(upgrades::v7_release());
     sm.migrate_for_block(101).unwrap();
     for (h, version, digest) in [(101, 8, upgrades::v8_release()), (121, 9, release)] {

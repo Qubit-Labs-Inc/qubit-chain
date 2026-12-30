@@ -14,6 +14,11 @@ pub const V4: u32 = 4;
 pub const V5: u32 = 5;
 pub const V6: u32 = 6;
 pub const V7: u32 = 7;
+// Provisional successor for the offline rotation network only.
+pub const V10: u32 = 10;
+pub(super) fn v10_release() -> [u8; 32] {
+    qubit_crypto::hash256(include_bytes!("tokens.fixture"))
+}
 pub const V9: u32 = 9;
 pub(super) fn v9_release() -> [u8; 32] {
     qubit_crypto::hash256(b"qubit/rotation/fixture/v9")
@@ -63,6 +68,7 @@ pub struct Upgrades {
     pub v7: Option<Approval>,
     pub v8: Option<Approval>,
     pub v9: Option<Approval>,
+    pub v10: Option<Approval>,
     pub proposals: BTreeMap<Id, UpgradeProposal>,
     pub votes: BTreeMap<Address, Id>,
     /// The sole candidate that survived the first tally.
@@ -90,14 +96,15 @@ impl StateMachine {
         signed: &SignedTransaction,
         ctx: TxContext,
     ) -> Result<(), CoreError> {
-        if !(GOVERNANCE_VERSION..=V9).contains(&ctx.protocol_version)
+        if !(GOVERNANCE_VERSION..=V10).contains(&ctx.protocol_version)
             || self.protocol_version_at(ctx.height) != ctx.protocol_version
         {
-            return Err(InvalidUpgrade("requires protocol v3 through v9"));
+            return Err(InvalidUpgrade("requires protocol v3 through v10"));
         }
         // The mempool can still contain a withdrawal when selecting
         // transactions for the activation block. Its round has already closed.
         if (ctx.protocol_version == V4 && self.upgrades.v4.is_none())
+            || (ctx.protocol_version == V10 && self.upgrades.v10.is_none())
             || (ctx.protocol_version == V9 && self.upgrades.v9.is_none())
             || (ctx.protocol_version == V8 && self.upgrades.v8.is_none())
             || (ctx.protocol_version == V7 && self.upgrades.v7.is_none())
@@ -224,6 +231,7 @@ impl StateMachine {
                 v7: self.upgrades.v7.take(),
                 v8: self.upgrades.v8.take(),
                 v9: self.upgrades.v9.take(),
+                v10: self.upgrades.v10.take(),
                 ..Upgrades::default()
             };
             return Ok(());
@@ -276,11 +284,14 @@ impl Encode for Upgrades {
             | (u8::from(self.v6.is_some()) << 3)
             | (u8::from(self.v7.is_some()) << 4)
             | (u8::from(self.v8.is_some()) << 5)
-            | (u8::from(self.v9.is_some()) << 6);
+            | (u8::from(self.v9.is_some()) << 6)
+            | (u8::from(self.v10.is_some()) << 7);
         flags.encode(out);
-        for a in [&self.v4, &self.v5, &self.v6, &self.v7, &self.v8, &self.v9]
-            .into_iter()
-            .flatten()
+        for a in [
+            &self.v4, &self.v5, &self.v6, &self.v7, &self.v8, &self.v9, &self.v10,
+        ]
+        .into_iter()
+        .flatten()
         {
             a.proposal.encode(out);
             a.release.encode(out);
@@ -342,7 +353,7 @@ impl Decode for Upgrades {
             u.votes.insert(address, id);
         }
         let flags = take!(u8);
-        if flags > 127
+        if (flags & 128 != 0 && (!cfg!(test) || flags & 64 == 0))
             || (flags & 64 != 0 && flags & 32 == 0)
             || (flags & 32 != 0 && flags & 16 == 0)
             || (flags & 16 != 0 && flags & 8 == 0)
@@ -362,6 +373,7 @@ impl Decode for Upgrades {
             (16, &mut u.v7, v7_release),
             (32, &mut u.v8, v8_release),
             (64, &mut u.v9, v9_release),
+            (128, &mut u.v10, v10_release),
         ] {
             if flags & bit == 0 {
                 continue;
@@ -376,7 +388,9 @@ impl Decode for Upgrades {
             }
             *slot = Some(a);
         }
-        let target = if u.v9.is_some() {
+        let target = if u.v10.is_some() {
+            V10 + 1
+        } else if u.v9.is_some() {
             V9 + 1
         } else if u.v8.is_some() {
             V8 + 1

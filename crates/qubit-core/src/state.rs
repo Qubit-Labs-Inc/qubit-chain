@@ -27,9 +27,6 @@ use journal::Accounts;
 mod assets;
 #[cfg(test)]
 pub use assets::issued::Metadata as TokenMetadata;
-// Rehearse registry persistence on a separate network without assigning a live version.
-#[cfg(test)]
-pub(crate) const TOKEN_FIXTURE: [u8; 32] = [0xae; 32];
 mod epoch;
 pub mod metadata;
 mod migration;
@@ -968,7 +965,7 @@ impl StateMachine {
             #[cfg(test)]
             TxBody::CreateAsset { .. } => return Err(CoreError::InvalidAssetTransfer),
             TxBody::Pool(action) => {
-                if !(upgrades::V7..=upgrades::V9).contains(&ctx.protocol_version)
+                if !(upgrades::V7..=upgrades::V10).contains(&ctx.protocol_version)
                     || self.protocol_version_at(ctx.height) != ctx.protocol_version
                     || self.upgrades.v7.is_none()
                 {
@@ -1016,7 +1013,7 @@ impl StateMachine {
             TxBody::AssetTransfer {
                 asset_id, value, ..
             } => {
-                if !(upgrades::V6..=upgrades::V9).contains(&ctx.protocol_version)
+                if !(upgrades::V6..=upgrades::V10).contains(&ctx.protocol_version)
                     || self.protocol_version_at(ctx.height) != ctx.protocol_version
                     || self.upgrades.v6.is_none()
                     || *asset_id != assets::SECONDARY_ID
@@ -1036,8 +1033,8 @@ impl StateMachine {
             }
             TxBody::RotateSigner { .. } => {
                 if self.upgrades.v9.is_none()
-                    || ctx.protocol_version != upgrades::V9
-                    || self.protocol_version_at(ctx.height) != upgrades::V9
+                    || !(upgrades::V9..=upgrades::V10).contains(&ctx.protocol_version)
+                    || self.protocol_version_at(ctx.height) != ctx.protocol_version
                 {
                     return Err(CoreError::InvalidUpgrade("signer rotation is inactive"));
                 }
@@ -1212,7 +1209,7 @@ impl StateMachine {
         self.release_vested(height)?;
         if self.is_epoch_boundary(height) {
             self.run_epoch_boundary(height)?;
-            if (GOVERNANCE_VERSION..=upgrades::V9).contains(&protocol_version) {
+            if (GOVERNANCE_VERSION..=upgrades::V10).contains(&protocol_version) {
                 self.settle_upgrades(height)?;
             }
         }
@@ -1268,8 +1265,10 @@ impl StateMachine {
     pub fn state_root(&self) -> [u8; 32] {
         let mut buf = Vec::new();
         if self.protocol.has_governance() {
-            buf.extend_from_slice(if self.upgrades.v9.is_some() {
-                &b"qubit-state-root/v14"[..]
+            buf.extend_from_slice(if self.upgrades.v10.is_some() {
+                &b"qubit-state-root/v15"[..]
+            } else if self.upgrades.v9.is_some() {
+                b"qubit-state-root/v14"
             } else if self.upgrades.v8.is_some() {
                 b"qubit-state-root/v13"
             } else if self.upgrades.v7.is_some() {
@@ -1300,8 +1299,7 @@ impl StateMachine {
             buf.extend_from_slice(b"qubit-state-root/v7");
         }
         #[cfg(test)]
-        if self.chain_id == TOKEN_FIXTURE {
-            buf.extend_from_slice(b"qubit-issued/fixture-1");
+        if self.upgrades.v10.is_some() {
             self.issued.encode(&mut buf);
         }
         self.chain_id.encode(&mut buf);
@@ -1534,7 +1532,12 @@ impl StateMachine {
     ) -> Result<Self, CoreError> {
         snapshot.staking.validate()?;
         #[cfg(test)]
-        if snapshot.chain_id != TOKEN_FIXTURE && snapshot.issued != Default::default() {
+        if snapshot.upgrades.v10.is_none() && snapshot.issued != Default::default() {
+            return Err(CoreError::InvalidEncoding);
+        }
+        if snapshot.upgrades.v10.is_some()
+            && (snapshot.upgrades.v9.is_none() || !Self::rotation_fixture(&snapshot.chain_id))
+        {
             return Err(CoreError::InvalidEncoding);
         }
         if let Some(a) = &snapshot.upgrades.v9 {
