@@ -4,7 +4,7 @@
 use super::{Address, Amount, AssetError, BTreeMap, Ledger, SECONDARY_ID};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Metadata {
+pub struct Metadata {
     name: String,
     symbol: String,
     decimals: u8,
@@ -38,7 +38,7 @@ struct Token {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct TokenRegistry(BTreeMap<u32, Token>);
+pub(in crate::state) struct TokenRegistry(BTreeMap<u32, Token>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Error {
@@ -55,11 +55,7 @@ impl TokenRegistry {
         metadata: Metadata,
         supply: Amount,
     ) -> Result<u32, Error> {
-        metadata.validate()?;
-        // Entries are permanent. Deriving the next ID avoids a second counter
-        // that could disagree with the registry after snapshot restoration.
-        let last = self.0.last_key_value().map_or(SECONDARY_ID, |(&id, _)| id);
-        let id = last.checked_add(1).ok_or(Error::Exhausted)?;
+        let id = self.check_creation(&metadata, supply)?;
         let mut ledger = Ledger::default();
         ledger.mint(creator, supply).map_err(Error::Accounting)?;
         let token = Token {
@@ -69,6 +65,17 @@ impl TokenRegistry {
         };
         self.0.insert(id, token);
         Ok(id)
+    }
+
+    fn check_creation(&self, metadata: &Metadata, supply: Amount) -> Result<u32, Error> {
+        metadata.validate()?;
+        if supply == 0 {
+            return Err(Error::Accounting(AssetError::ZeroAmount));
+        }
+        // Entries are permanent. Deriving the next ID avoids a second counter
+        // that could disagree with the registry after snapshot restoration.
+        let last = self.0.last_key_value().map_or(SECONDARY_ID, |(&id, _)| id);
+        last.checked_add(1).ok_or(Error::Exhausted)
     }
 
     fn transfer(
@@ -87,4 +94,6 @@ impl TokenRegistry {
     }
 }
 
+mod codec;
+mod execution;
 mod tests;

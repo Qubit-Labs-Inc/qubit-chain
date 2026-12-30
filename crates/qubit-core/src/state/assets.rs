@@ -12,9 +12,17 @@ pub(super) type Secondary = Ledger<{ Amount::MAX }>;
 
 impl super::StateMachine {
     pub fn asset_balance(&self, asset_id: u32, owner: Address) -> Option<Amount> {
+        #[cfg(test)]
+        if asset_id > SECONDARY_ID && self.chain_id == super::TOKEN_FIXTURE {
+            return self.issued.balance(asset_id, owner);
+        }
         (asset_id == SECONDARY_ID && self.upgrades.v6.is_some()).then(|| self.assets.balance(owner))
     }
     pub fn asset_supply(&self, asset_id: u32) -> Option<Amount> {
+        #[cfg(test)]
+        if asset_id > SECONDARY_ID && self.chain_id == super::TOKEN_FIXTURE {
+            return self.issued.supply(asset_id);
+        }
         (asset_id == SECONDARY_ID && self.upgrades.v6.is_some()).then(|| self.assets.supply())
     }
 }
@@ -153,6 +161,6 @@ impl<const CAP: Amount> Ledger<CAP> {
 
 // Exercise the proposed registry without changing any live state or wire format.
 #[cfg(test)]
-mod issued;
+pub(super) mod issued;
 #[cfg(test)]
 mod tests;

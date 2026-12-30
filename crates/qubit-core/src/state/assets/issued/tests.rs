@@ -1,5 +1,9 @@
 use super::*;
-use crate::ADDRESS_LEN;
+use crate::genesis::{dev_genesis, dev_keypair};
+use crate::protocol::ProtocolSchedule;
+use crate::state::TOKEN_FIXTURE;
+use crate::{ChainSnapshot, CoreError, Decode, Encode, SignedTransaction, StateMachine};
+use crate::{Transaction, TxBody, ADDRESS_LEN};
 
 const A: Address = Address([1; ADDRESS_LEN]);
 const B: Address = Address([2; ADDRESS_LEN]);
@@ -84,4 +88,152 @@ fn last_id_is_usable_once_without_wrapping() {
     let before = tokens.clone();
     assert_eq!(tokens.create(A, example(), 3), Err(Error::Exhausted));
     assert_eq!(tokens, before);
+}
+
+fn fixture() -> StateMachine {
+    let (sm, _) = dev_genesis();
+    let schedule = ProtocolSchedule::new(vec![(0, 1), (1, 2)]).unwrap();
+    let mut sm = sm
+        .with_chain_id(TOKEN_FIXTURE)
+        .with_protocol_schedule(schedule);
+    sm.base_fee = 10;
+    sm
+}
+
+fn signed(sm: &StateMachine, nonce: u64, body: TxBody) -> SignedTransaction {
+    let kp = dev_keypair(0);
+    let tx = Transaction {
+        sender: kp.public.0,
+        nonce,
+        fee_cap: 10,
+        tip: 0,
+        body,
+    };
+    let signature = kp.sign(&tx.signing_bytes(sm.chain_id())).0;
+    SignedTransaction { tx, signature }
+}
+
+fn create() -> TxBody {
+    TxBody::CreateAsset {
+        metadata: example(),
+        supply: 500,
+    }
+}
+
+fn send(value: Amount) -> TxBody {
+    TxBody::AssetTransfer {
+        asset_id: 2,
+        recipient: B,
+        value,
+    }
+}
+
+#[test]
+fn signed_creation_survives_snapshot_and_transfer_after_restart() {
+    let mut sm = fixture();
+    let tx = signed(&sm, 0, create());
+    let owner = Address::from_public_key(&tx.tx.sender);
+    let initial = sm.account(&owner).unwrap().balance;
+    let ctx = sm.tx_context(1);
+    let mut wire = Vec::new();
+    tx.encode(&mut wire);
+    let (decoded, n) = SignedTransaction::decode(&wire).unwrap();
+    assert_eq!(n, wire.len());
+    assert_eq!(decoded, tx);
+    sm.validate_transaction(&decoded, ctx).unwrap();
+    sm.apply_transaction(&decoded, ctx).unwrap();
+    assert_eq!(sm.asset_balance(2, owner), Some(500));
+    let root = sm.state_root();
+    let mut different = sm.clone();
+    different.issued.0.get_mut(&2).unwrap().metadata.decimals = 8;
+    assert_ne!(different.state_root(), root);
+
+    let payment = signed(&sm, 1, send(75));
+    let snapshot = ChainSnapshot::new(
+        1,
+        [7; 32],
+        sm.export_snapshot(),
+        vec![],
+        vec![payment.clone()],
+    );
+    let mut bytes = Vec::new();
+    snapshot.encode(&mut bytes);
+    let restored = ChainSnapshot::decode(&bytes).unwrap();
+    assert_eq!(restored, snapshot);
+    let keys = sm.validator_set().clone();
+    let mut resumed = StateMachine::from_snapshot(keys, restored.state).unwrap();
+    assert_eq!(resumed.state_root(), root);
+    assert!(matches!(
+        resumed.apply_transaction(&tx, ctx),
+        Err(CoreError::InvalidNonce { .. })
+    ));
+    let next = resumed.tx_context(2);
+    resumed
+        .apply_transaction(&restored.mempool[0], next)
+        .unwrap();
+    sm.apply_transaction(&payment, next).unwrap();
+    assert_eq!(resumed.state_root(), sm.state_root());
+    assert_eq!(resumed.asset_balance(2, owner), Some(425));
+    assert_eq!(resumed.asset_balance(2, B), Some(75));
+    assert_eq!(resumed.asset_supply(2), Some(500));
+    assert_eq!(resumed.account(&owner).unwrap().balance, initial - 20);
+    assert_eq!(resumed.account(&owner).unwrap().nonce, 2);
+    bytes.push(0);
+    assert!(ChainSnapshot::decode(&bytes).is_err());
+}
+
+#[test]
+fn signature_and_admission_failures_are_atomic() {
+    let mut sm = fixture();
+    let ctx = sm.tx_context(1);
+    let mut other = sm.clone().with_chain_id([0x11; 32]);
+    let tx = signed(&sm, 0, create());
+    let mut altered = tx.clone();
+    if let TxBody::CreateAsset { supply, .. } = &mut altered.tx.body {
+        *supply += 1;
+    }
+    let root = sm.state_root();
+    assert_eq!(
+        sm.apply_transaction(&altered, ctx),
+        Err(CoreError::InvalidSignature)
+    );
+    assert_eq!(
+        other.validate_transaction(&tx, ctx),
+        Err(CoreError::InvalidSignature)
+    );
+    let inactive = signed(&other, 0, create());
+    assert!(other.apply_transaction(&inactive, ctx).is_err());
+    let unknown = signed(&sm, 0, send(1));
+    assert!(sm.apply_transaction(&unknown, ctx).is_err());
+    assert_eq!(sm.state_root(), root);
+    sm.apply_transaction(&tx, ctx).unwrap();
+    let root = sm.state_root();
+    let mut changed = signed(&sm, 1, send(1));
+    changed.tx.body = send(2);
+    for bad in [changed, signed(&sm, 1, send(501)), signed(&sm, 1, send(0))] {
+        assert!(sm.validate_transaction(&bad, ctx).is_err());
+        assert!(sm.apply_transaction(&bad, ctx).is_err());
+        assert_eq!(sm.state_root(), root);
+    }
+}
+
+#[test]
+fn restore_rejects_bad_ids_metadata_counts_and_accounting() {
+    let mut registry = TokenRegistry::default();
+    registry.create(A, example(), 9).unwrap();
+    let mut bytes = Vec::new();
+    registry.encode(&mut bytes);
+    for n in 0..bytes.len() {
+        assert!(TokenRegistry::decode(&bytes[..n]).is_err());
+    }
+    for (offset, value) in [(4, 1), (4, 3), (8 + ADDRESS_LEN, 65), (bytes.len() - 1, 1)] {
+        let mut bad = bytes.clone();
+        bad[offset] = value;
+        assert!(TokenRegistry::decode(&bad).is_err());
+    }
+    assert!(TokenRegistry::decode(&u32::MAX.to_le_bytes()).is_err());
+    registry.0.get_mut(&2).unwrap().ledger.burn(A, 1).unwrap();
+    bytes.clear();
+    registry.encode(&mut bytes);
+    assert!(TokenRegistry::decode(&bytes).is_err());
 }

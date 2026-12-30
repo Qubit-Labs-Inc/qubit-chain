@@ -27,6 +27,8 @@ pub struct StateSnapshot {
     pub(super) rotations: super::rotations::RotationPlan,
     pub(super) pool: crate::pool::Pool,
     pub(super) assets: super::assets::Secondary,
+    #[cfg(test)]
+    pub(super) issued: super::assets::issued::TokenRegistry,
     pub metadata: super::metadata::Metadata,
     pub accounts: Vec<(Address, Account)>,
     pub validator_bonds: Vec<Amount>,
@@ -94,6 +96,10 @@ impl Encode for StateSnapshot {
                     self.assets.encode(out);
                 }
             }
+        }
+        #[cfg(test)]
+        if self.chain_id == super::TOKEN_FIXTURE {
+            self.issued.encode(out);
         }
     }
 }
@@ -236,8 +242,18 @@ impl Decode for StateSnapshot {
         } else {
             Default::default()
         };
+        #[cfg(test)]
+        let issued = if chain_id == super::TOKEN_FIXTURE {
+            let (registry, n) = super::assets::issued::TokenRegistry::decode(&buf[off..])?;
+            off += n;
+            registry
+        } else {
+            Default::default()
+        };
         Ok((
             StateSnapshot {
+                #[cfg(test)]
+                issued,
                 rotations,
                 pool,
                 assets,
@@ -271,6 +287,7 @@ mod tests {
             rotations: Default::default(),
             pool: Default::default(),
             assets: Default::default(),
+            issued: Default::default(),
             metadata: Default::default(),
             chain_id: [5u8; 32],
             protocol: ProtocolSchedule::new(vec![(0, 1), (500, 2)]).unwrap(),

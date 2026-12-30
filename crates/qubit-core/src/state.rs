@@ -25,6 +25,11 @@ mod stage;
 use journal::Accounts;
 
 mod assets;
+#[cfg(test)]
+pub use assets::issued::Metadata as TokenMetadata;
+// Rehearse registry persistence on a separate network without assigning a live version.
+#[cfg(test)]
+pub(crate) const TOKEN_FIXTURE: [u8; 32] = [0xae; 32];
 mod epoch;
 pub mod metadata;
 mod migration;
@@ -110,6 +115,8 @@ pub struct StateMachine {
     rotations: rotations::RotationPlan,
     pool: crate::pool::Pool,
     assets: assets::Secondary,
+    #[cfg(test)]
+    issued: assets::issued::TokenRegistry,
     metadata: metadata::Metadata,
     accounts: Accounts,
     /// Bonded stake per validator, indexed by id.
@@ -151,6 +158,8 @@ impl StateMachine {
             rotations: Default::default(),
             pool: Default::default(),
             assets: Default::default(),
+            #[cfg(test)]
+            issued: Default::default(),
             metadata: Default::default(),
             validator_set,
             accounts: Accounts::default(),
@@ -951,7 +960,13 @@ impl StateMachine {
     ) -> Result<Option<crate::pool::Settlement>, CoreError> {
         let (sender, spendable, tip) = self.validate_envelope(signed, ctx)?;
         let key = &signed.tx.sender;
+        #[cfg(test)]
+        if self.check_issued(signed, ctx, sender, tip)? {
+            return Ok(None);
+        }
         match &signed.tx.body {
+            #[cfg(test)]
+            TxBody::CreateAsset { .. } => return Err(CoreError::InvalidAssetTransfer),
             TxBody::Pool(action) => {
                 if !(upgrades::V7..=upgrades::V9).contains(&ctx.protocol_version)
                     || self.protocol_version_at(ctx.height) != ctx.protocol_version
@@ -1092,6 +1107,12 @@ impl StateMachine {
         // refuses before changing anything, so a failure here leaves the
         // accounts untouched too.
         match &signed.tx.body {
+            #[cfg(test)]
+            TxBody::CreateAsset { .. } => self.issued.apply(sender, &signed.tx.body)?,
+            #[cfg(test)]
+            TxBody::AssetTransfer { asset_id, .. } if *asset_id > assets::SECONDARY_ID => {
+                self.issued.apply(sender, &signed.tx.body)?;
+            }
             TxBody::Transfer { .. } | TxBody::Pool(_) => {}
             TxBody::AssetTransfer {
                 recipient, value, ..
@@ -1277,6 +1298,11 @@ impl StateMachine {
             }
         } else {
             buf.extend_from_slice(b"qubit-state-root/v7");
+        }
+        #[cfg(test)]
+        if self.chain_id == TOKEN_FIXTURE {
+            buf.extend_from_slice(b"qubit-issued/fixture-1");
+            self.issued.encode(&mut buf);
         }
         self.chain_id.encode(&mut buf);
 
@@ -1484,6 +1510,8 @@ impl StateMachine {
             rotations: self.rotations.clone(),
             pool: self.pool.clone(),
             assets: self.assets.clone(),
+            #[cfg(test)]
+            issued: self.issued.clone(),
             metadata: self.metadata.clone(),
             accounts,
             validator_bonds: self.validator_bonds.clone(),
@@ -1505,6 +1533,10 @@ impl StateMachine {
         snapshot: StateSnapshot,
     ) -> Result<Self, CoreError> {
         snapshot.staking.validate()?;
+        #[cfg(test)]
+        if snapshot.chain_id != TOKEN_FIXTURE && snapshot.issued != Default::default() {
+            return Err(CoreError::InvalidEncoding);
+        }
         if let Some(a) = &snapshot.upgrades.v9 {
             if !Self::rotation_fixture(&snapshot.chain_id) || snapshot.upgrades.v8.is_none() {
                 return Err(CoreError::InvalidEncoding);
@@ -1575,6 +1607,8 @@ impl StateMachine {
             rotations: snapshot.rotations,
             pool: snapshot.pool,
             assets: snapshot.assets,
+            #[cfg(test)]
+            issued: snapshot.issued,
             metadata: snapshot.metadata,
             validator_set,
             accounts,
