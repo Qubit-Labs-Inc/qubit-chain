@@ -1,8 +1,28 @@
 # Qubit node releases
 
-## 0.3.0 — unreleased testnet candidate
+## 0.4.0 — testnet candidate
 
-First planned versioned distribution, bootstrap sequence 1. Linux x86-64
+Linux x86-64 GNU, glibc 2.34+. Proposed bootstrap sequence 2. Keep the
+same data directory, validator key, genesis and signing journal. Back up
+the existing installation and upgrade one validator at a time.
+
+- Restore verified late precommits when the next proposer restarts. The
+  node rechecks the saved votes against its tip and prunes them as the
+  chain advances. A cache write failure logs a warning and leaves that
+  extra vote in memory only. No new block validity or penalty rules.
+- Monitor inclusion, omissions and late votes through five local metrics
+  and optional timing logs. See [validator diagnostics](docs/VALIDATOR_TELEMETRY.md).
+- Includes the earlier v4–v8 migrations, each subject to a separate vote.
+  Peer identity separation and rotation tooling remain for rehearsals.
+  Token CLI and read APIs are included. Issuance remains disabled on the
+  public network. Do not enable rehearsal features on a validator.
+- The unsigned candidate is for testing. Use an authenticated release for
+  the public testnet. An automatic upgrade from 0.3.0 requires a signed
+  entry matching the exact installed executable.
+
+## 0.3.0 — public testnet
+
+First versioned distribution, bootstrap sequence 1. Linux x86-64
 GNU, glibc 2.34 or newer. The optional updater needs systemd and Python 3.10+.
 Qubit is unaudited. The testnet may reset and its tokens have no value.
 

@@ -116,12 +116,12 @@ positive integer release sequence. For the first release choose 1. Never reuse
 a sequence for a different release. Distribute the expected sequence separately
 so a mirror cannot replay an old bootstrap. Example with absolute paths:
 
-    qubit-release sign-bundle /offline/release.seed /export/bootstrap.sig /build/node.tar.gz 1
+    qubit-release sign-bundle /offline/release.seed /export/bootstrap.sig /build/node.tar.gz 2
 
 Operators must verify the key fingerprint, then run a verifier built from a
 trusted checkout **before extracting or running anything from the download**:
 
-    qubit-release verify-bundle /trusted/release.pub bootstrap.sig qubit-testnet-1-linux-x86_64.tar.gz 1
+    qubit-release verify-bundle /trusted/release.pub bootstrap.sig qubit-testnet-1-linux-x86_64.tar.gz 2
 
 Abort on nonzero exit. Pass that same verified sequence to setup.sh. Neither a
 verifier inside the unverified archive nor a public key from the same channel
@@ -131,7 +131,7 @@ On the publishing machine, use the trusted public key and a new directory:
 
     python3 deploy/update/channel.py stage --tool /path/to/qubit-release \
       --public /trusted/release.pub --archive /build/node.tar.gz \
-      --signature /export/bootstrap.sig --sequence 1 --out /export/public
+      --signature /export/bootstrap.sig --sequence 2 --out /export/public
 
 For later releases, increment the sequence and include `--feed /export/channel`
 from publish.py. Include all still-supported predecessor entries. Stage verifies
@@ -150,7 +150,11 @@ The service checks that the installed executable matches the signed predecessor
 and will skip incompatible or expired updates. Key compromise requires pausing
 subscribers and separately authenticating a replacement key.
 
-## First distribution
+## Distribution sequences
+
+Version 0.4.0 reserves sequence 2 for the next reviewed release. Use the
+exact deployed 0.3.0 binary as the predecessor when preparing the signed feed.
+Confirm the live sequence before signing. Never sign a local test candidate.
 
 Version 0.3.0 uses sequence 1 and https://updates.qubitprotocol.org.
 A synced v3 node requires manual bootstrap. There is no automatic predecessor.
@@ -182,6 +186,6 @@ the signing PC with a locally built tool. Supply the independently verified
 archive digest. The script refuses a different public key, wrong archive hash
 or existing output directory. It signs and verifies locally without uploading.
 
-    .\deploy\update\Sign-Bootstrap.ps1 -Tool .\target\release\qubit-release.exe -Archive C:\build\node.tar.gz -ExpectedHash REVIEWED_SHA256 -Out C:\export\v0.3.0
+    .\deploy\update\Sign-Bootstrap.ps1 -Tool .\target\release\qubit-release.exe -Archive C:\build\node.tar.gz -ExpectedHash REVIEWED_SHA256 -Out C:\export\v0.4.0
 
 Use channel.py stage with the verified archive and signature before deploying.
