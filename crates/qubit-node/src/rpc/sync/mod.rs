@@ -181,11 +181,16 @@ fn apply_verified_block(
     if let Err(e) = crate::persistence::persist_finalized_events(store, &block_events) {
         crate::persistence::halt_after_storage_failure(&e);
     }
-    events.extend(
-        block_events
-            .into_iter()
-            .filter(|e| !matches!(e, ConsensusEvent::Finalized { .. })),
-    );
+    for event in block_events {
+        match event {
+            ConsensusEvent::Finalized { snapshot, .. } => {
+                if let Ok(mut engine) = consensus.try_lock() {
+                    engine.recycle_snapshot(snapshot);
+                }
+            }
+            other => events.push(other),
+        }
+    }
     true
 }
 

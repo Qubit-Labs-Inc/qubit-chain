@@ -13,3 +13,7 @@ redb.workspace = true
 tempfile = "3"
 qubit-crypto.workspace = true
 qubit-core = { workspace = true, features = ["test-account-changes"] }
+
+[features]
+# Disposable database comparisons only. Full snapshots remain authoritative.
+shadow-accounts = []

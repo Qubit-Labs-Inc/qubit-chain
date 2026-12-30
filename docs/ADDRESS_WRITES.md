@@ -188,3 +188,24 @@ Delta persists only snapshot parts, account changes and block IDs. The
 test excludes database open, signing, candidate setup, auditing and recovery
 from those timings. Use the separate state scaling baseline for repeated
 measurements of the current validator path.
+
+## ChainStore shadow writes
+
+The optional qubit-storage feature `shadow-accounts` is for disposable
+tests only. It writes changed native rows to a second redb table in the
+transaction that saves blocks, full snapshots and journal pruning. Genesis,
+checkpoint replacement and a missing or outdated marker rebuild the table.
+Every update compares the resulting table to the canonical snapshot before
+commit. A disagreement aborts the entire transaction. Restarts, peer sync
+and normal builds still read the full snapshot.
+
+Run `cargo test --release --locked -p qubit-storage --features shadow-accounts`.
+For the signed million-account replay above, add `--features shadow-accounts`
+before `--test`. Allow extra disk and memory for the second copy.
+
+The test writer intentionally computes a sorted difference of the prior and
+next snapshots, independent of the execution journal. It writes only changed
+rows but still scans all accounts and performs a full audit. It does not
+replace full persistence or provide a migration. Before enabling incremental
+recovery, test process interruption, upgrade and downgrade, pruning and state
+copies with complete block and signing-journal checks.
