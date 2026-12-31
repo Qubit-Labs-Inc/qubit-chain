@@ -1,5 +1,8 @@
 name: Build unsigned Qubit v0.4.0
 on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/build-v040.yml']
   push:
     branches: [build/v0.4.0-linux]
 permissions:
