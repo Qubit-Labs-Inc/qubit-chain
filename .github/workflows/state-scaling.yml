@@ -47,7 +47,9 @@ jobs:
       - uses: actions/checkout@v4
         if: github.event_name == 'pull_request'
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          # v0.3.0 predates the example. #42 adds only the benchmark, docs
+          # and workflow to that exact tree. Keep the original runtime as base.
+          ref: ${{ github.event.pull_request.base.sha == '912903545e6db8283a9473f334b84e7b4f1ae34b' && '3df9451e965c712b66e79ba5237e747dc4c90ee9' || github.event.pull_request.base.sha }}
           path: base
           persist-credentials: false
       - name: Alternate base and candidate on the same runner
