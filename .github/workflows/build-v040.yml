@@ -1,0 +1,62 @@
+name: Build unsigned Qubit v0.4.0
+on:
+  push:
+    branches: [build/v0.4.0-linux]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: rust:bookworm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 755f19de807265bd3116c147ee66407b2ccdaa4b
+          persist-credentials: false
+      - name: Build locked production binaries
+        run: |
+          set -eu
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "755f19de807265bd3116c147ee66407b2ccdaa4b"
+          if ! command -v python3; then apt-get update && apt-get install -y python3; fi
+          rustc -Vv
+          cargo build --release --locked -p qubit-node -p qubit-crypto
+          sh deploy/update/bundle.sh
+          cd target
+          sha256sum -c SHA256SUMS
+          sha256sum release/qubit-node release/qubit-release
+          mkdir check
+          tar xzf qubit-testnet-1-linux-x86_64.tar.gz -C check
+          cmp check/qubit-node release/qubit-node
+          cmp check/qubit-release release/qubit-release
+          test "$(check/qubit-node --version)" = "qubit-node 0.4.0"
+          python3 -c 'import json; m=json.load(open("check/release.json")); assert m["bootstrap_sequence"]==2 and m["software_version"]=="0.4.0"'
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qubit-0.4.0-unsigned
+          if-no-files-found: error
+          path: |
+            target/qubit-testnet-1-linux-x86_64.tar.gz
+            target/SHA256SUMS
+      - name: Check current public channel
+        continue-on-error: true
+        run: |
+          set -eu
+          curl -fsS --max-time 15 https://updates.qubitprotocol.org/sequence.txt -o seq
+          grep -x 1 seq
+          curl -fsS --max-time 60 https://updates.qubitprotocol.org/qubit-testnet-1-linux-x86_64.tar.gz -o prior.tar.gz
+          echo "57ddf89b2fc9c040db83034222616b3cbb5c5c73d19813846a56b922db4581b5  prior.tar.gz" | sha256sum -c -
+          curl -fsS --max-time 15 https://updates.qubitprotocol.org/release.pub -o release.pub
+          curl -fsS --max-time 15 https://updates.qubitprotocol.org/bootstrap.sig -o bootstrap.sig
+          echo "f87b857e8b7d09c7b09a4c87d249c73f565514b0d623d2cb3d91551cb8bb45ba  release.pub" | sha256sum -c -
+          target/release/qubit-release verify-bundle release.pub bootstrap.sig prior.tar.gz 1
+          tar -xOf prior.tar.gz qubit-node | sha256sum
+          mkdir verified
+          mv prior.tar.gz verified/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deployed-predecessor
+          path: verified/prior.tar.gz
+          if-no-files-found: ignore
