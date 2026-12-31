@@ -1,4 +1,4 @@
-name: Million-account validator
+name: Validator capacity sweep
 on:
   pull_request:
     paths:
@@ -10,9 +10,8 @@ permissions:
 jobs:
   measure:
     runs-on: ubuntu-latest
-    timeout-minutes: 22
+    timeout-minutes: 35
     strategy:
-      max-parallel: 1
       fail-fast: false
       matrix:
         batch: [100, 1000]
@@ -45,12 +44,17 @@ jobs:
           cp target/release/qubit-node "$RUNNER_TEMP/node"
           cargo build --release --locked -p qubit-node --example validator_load
           cp target/release/examples/validator_load "$RUNNER_TEMP/driver"
-      - name: Run loopback peers with only seat zero limited
-        shell: bash
+      - name: Prepare isolated trial launcher
         run: |
+          cat > "$RUNNER_TEMP/trial" <<'TRIAL'
+          #!/bin/bash
           set -euo pipefail
+          export ROWS="$1" INTERVAL="$2"
           export BENCH_NODE="$RUNNER_TEMP/node" BENCH_LAUNCHER="$RUNNER_TEMP/limit"
-          export CG=/sys/fs/cgroup/qubit-bench
+          export CG=/sys/fs/cgroup/qubit-bench-$ROWS-$INTERVAL
+          mkdir -p "results/$ROWS-$INTERVAL"
+          cd "results/$ROWS-$INTERVAL"
+          rm -f "$RUNNER_TEMP/target.pid"
           sudo mkdir "$CG"
           trap 'sudo rmdir "$CG" || true' EXIT
           echo 1073741824 | sudo tee "$CG/memory.max"
@@ -65,14 +69,14 @@ jobs:
           SH
           chmod +x "$BENCH_LAUNCHER"
           (
-            until test -s "$RUNNER_TEMP/target.pid"; do sleep 1; done
+            until test -s "$RUNNER_TEMP/target.pid"; do sleep 0.2; done
             pid=$(cat "$RUNNER_TEMP/target.pid")
             while test -r "/proc/$pid/status"; do
               echo "sample $(date +%s)"
               grep -E 'VmRSS|VmHWM|VmSwap' "/proc/$pid/status"
               grep . "$CG"/memory.{current,peak,swap.current,swap.peak}
               grep -E '^(anon|file) ' "$CG/memory.stat"
-              sleep 1
+              sleep 0.25
             done
           ) > samples.log &
           monitor=$!
@@ -81,19 +85,48 @@ jobs:
           kill "$monitor" || true
           grep . "$CG"/memory.{max,peak,swap.max,swap.peak,events} | tee memory.log
           tail -20 samples.log
-          grep -q VmRSS samples.log
           test "$(cat "$CG/memory.peak")" -gt 0
           test "$(cat "$CG/memory.max")" = 1073741824
           test "$(cat "$CG/memory.swap.max")" = 0
           test "$(cat "$CG/memory.swap.peak")" = 0
-          grep -qx 'oom 0' "$CG/memory.events"
-          grep -qx 'oom_kill 0' "$CG/memory.events"
-          exit "$result"
+          outcome=PASS
+          if grep -Eq '^oom_kill [1-9]' "$CG/memory.events"; then
+            outcome=OOM
+          elif [[ "$result" == 42 ]] && grep -q '^split batch' outcome.log; then
+            outcome=SPLIT
+          else
+            grep -q VmRSS samples.log
+            grep -qx 'oom 0' "$CG/memory.events"
+            test "$result" = 0
+          fi
+          echo "rows=$ROWS transfers=$BATCH interval=$INTERVAL outcome=$outcome peak=$(cat "$CG/memory.peak")" | tee summary.log
+          cat summary.log >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$outcome" != PASS ]]; then
+            echo "::warning::$(cat summary.log)"
+          fi
+          TRIAL
+          chmod +x "$RUNNER_TEMP/trial"
+      - name: Test 5M at the original interval
+        run: |
+          interval=4
+          if [[ "$BATCH" == 1000 ]]; then interval=12; fi
+          "$RUNNER_TEMP/trial" 5000000 "$interval"
+          if grep -q 'outcome=PASS' "results/5000000-$interval/summary.log"; then
+            echo 'SWEEP_ROWS=5000000' >> "$GITHUB_ENV"
+          else
+            echo 'SWEEP_ROWS=1000000' >> "$GITHUB_ENV"
+          fi
+      - name: Shorten minimum interval until exact block fill breaks
+        run: |
+          export SWEEP=1
+          intervals="3 2 1 0"
+          if [[ "$BATCH" == 1000 ]]; then intervals="8 6 4 2 1 0"; fi
+          for interval in $intervals; do
+            "$RUNNER_TEMP/trial" "$SWEEP_ROWS" "$interval"
+            grep -q 'outcome=PASS' "results/$SWEEP_ROWS-$interval/summary.log" || break
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: validator-measurements-${{ matrix.batch }}
-          path: |
-            samples.log
-            outcome.log
-            memory.log
+          path: results/

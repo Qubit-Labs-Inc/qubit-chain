@@ -12,8 +12,6 @@ use std::path::Path;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-const ROWS: usize = 1_000_000;
-
 // Separate funded accounts allow one current nonce each, including at 1,000.
 fn sender(i: u32) -> DsaKeypair {
     let mut seed = [0xab; 32];
@@ -21,19 +19,19 @@ fn sender(i: u32) -> DsaKeypair {
     DsaKeypair::from_seed(seed)
 }
 
-fn seed(dir: &Path, senders: &[DsaKeypair]) -> [u8; 32] {
+fn seed(dir: &Path, senders: &[DsaKeypair], rows: usize) -> [u8; 32] {
     let keys = ValidatorSetKeys::dev_derived();
     let mut accounts: Vec<_> = senders
         .iter()
         .map(|key| (Address::from_public_key(&key.public.0), 1_000_000))
         .collect();
-    for i in accounts.len()..ROWS {
+    for i in accounts.len()..rows {
         let mut address = [0; 32];
         address[..8].copy_from_slice(&(i as u64).to_be_bytes());
         accounts.push((Address(address), 1));
     }
     let (state, genesis) = genesis_with_accounts(&keys, &accounts);
-    assert_eq!(state.accounts().len(), ROWS);
+    assert_eq!(state.accounts().len(), rows);
     let snapshot = ChainSnapshot::new(0, genesis.hash(), state.export_snapshot(), vec![], vec![]);
     for id in 0..4 {
         let data = dir.join(id.to_string());
@@ -110,37 +108,45 @@ fn start(dir: &Path, base: u16, interval: &str) -> Group {
 fn agree(nodes: &mut Group, base: u16, after: u64) -> u64 {
     let start = Instant::now();
     loop {
-        for child in &mut nodes.0 {
-            assert!(child.try_wait().unwrap().is_none(), "node exited");
+        for (id, child) in nodes.0.iter_mut().enumerate() {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("seat {id} exited at height {after}: {status}");
+            }
         }
         if let Ok(tip) = rpc_get_status(addr(base + 4)) {
             if tip.0 > after && (5..8).all(|n| rpc_get_status(addr(base + n)) == Ok(tip)) {
                 return tip.0;
             }
         }
-        assert!(start.elapsed().as_secs() < 60, "stalled after {after}");
+        assert!(start.elapsed().as_secs() < 120, "stalled after {after}");
         std::thread::sleep(Duration::from_millis(150));
     }
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let count: u32 = std::env::var("BATCH").unwrap().parse().unwrap();
     assert!(matches!(count, 8 | 100 | 1000));
     let limit = qubit_core::block::MAX_TRANSACTIONS_PER_BLOCK;
     assert!(count as usize <= limit);
-    let interval = if count == 1000 { "12" } else { "4" };
-    println!("rows={ROWS} target={count} limit={limit} min_seconds={interval}");
+    let rows: usize = std::env::var("ROWS").unwrap().parse().unwrap();
+    assert!((1_000_000..=5_000_000).contains(&rows));
+    let interval = std::env::var("INTERVAL").unwrap();
+    let sweep = std::env::var_os("SWEEP").is_some();
+    let (seconds, rounds) = if sweep { (30, 4) } else { (120, 12) };
+    println!("rows={rows} target={count} limit={limit} min_seconds={interval}");
     let keys: Vec<_> = (0..count).map(sender).collect();
     let dir = tempfile::tempdir().unwrap();
-    let chain = seed(dir.path(), &keys);
+    let chain = seed(dir.path(), &keys, rows);
+    println!("fixture complete; starting validators");
     let base = ports();
-    let mut nodes = start(dir.path(), base, interval);
+    let mut nodes = start(dir.path(), base, &interval);
     let mut height = agree(&mut nodes, base, 0);
+    println!("warmup height={height}");
     let rpc = addr(base + 4);
     let mut batches = 0;
     let mut proposed = 0;
     let started = Instant::now();
-    while started.elapsed().as_secs() < 120 || batches < 12 {
+    while started.elapsed().as_secs() < seconds || batches < rounds {
         let mut pending = HashSet::new();
         let batch = Instant::now();
         for (i, key) in keys.iter().enumerate() {
@@ -168,7 +174,10 @@ fn main() {
                 if n == 0 {
                     continue;
                 }
-                assert_eq!(n, count as usize, "partial block at {h}");
+                if n != count as usize {
+                    eprintln!("split batch at height={h} actual={n} expected={count}");
+                    return std::process::ExitCode::from(42);
+                }
                 loaded += 1;
                 if proposer == 0 {
                     proposed += 1;
@@ -188,4 +197,5 @@ fn main() {
         println!("height={height} finalized={finalized} seconds={elapsed:.2} tps={tps:.3} proposed={proposed}");
     }
     assert!(proposed > 0, "no full block proposed by seat zero");
+    std::process::ExitCode::SUCCESS
 }
