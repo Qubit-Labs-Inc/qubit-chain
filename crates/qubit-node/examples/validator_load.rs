@@ -155,5 +155,8 @@ fn main() {
         let tps = finalized as f64 / elapsed;
         println!("height={height} finalized={finalized} seconds={elapsed:.2} tps={tps:.3} proposed={proposed}");
     }
-    assert!(proposed > 0, "limited validator never proposed a loaded block");
+    assert!(
+        proposed > 0,
+        "limited validator never proposed a loaded block"
+    );
 }

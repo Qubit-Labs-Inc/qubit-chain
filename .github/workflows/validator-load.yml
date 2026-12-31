@@ -1,7 +1,9 @@
 name: Million-account validator
 on:
-  push:
-    branches: [bench/million-validator]
+  pull_request:
+    paths:
+      - .github/workflows/validator-load.yml
+      - crates/qubit-node/examples/validator_load.rs
   workflow_dispatch:
 permissions:
   contents: read
@@ -54,7 +56,8 @@ jobs:
           kill "$monitor" || true
           grep . "$CG"/memory.{max,peak,swap.max,swap.peak,events} | tee memory.log
           tail -20 samples.log
-          test -s samples.log
+          grep -q VmRSS samples.log
+          test "$(cat "$CG/memory.peak")" -gt 0
           test "$(cat "$CG/memory.max")" = 1073741824
           test "$(cat "$CG/memory.swap.max")" = 0
           test "$(cat "$CG/memory.swap.peak")" = 0
