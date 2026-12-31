@@ -14,7 +14,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        batch: [100, 1000]
+        include:
+          - {batch: 100, rows: 2000000}
+          - {batch: 100, rows: 3000000}
+          - {batch: 100, rows: 4000000}
+          - {batch: 100, rows: 5000000}
+          - {batch: 1000, rows: 5000000}
     env:
       BATCH: ${{ matrix.batch }}
     steps:
@@ -106,7 +111,11 @@ jobs:
           fi
           TRIAL
           chmod +x "$RUNNER_TEMP/trial"
+      - name: Probe intermediate state sizes at four seconds
+        if: matrix.rows != 5000000
+        run: SWEEP=1 "$RUNNER_TEMP/trial" "${{ matrix.rows }}" 4
       - name: Test 5M at the original interval
+        if: matrix.rows == 5000000
         run: |
           interval=4
           if [[ "$BATCH" == 1000 ]]; then interval=12; fi
@@ -117,6 +126,7 @@ jobs:
             echo 'SWEEP_ROWS=1000000' >> "$GITHUB_ENV"
           fi
       - name: Shorten minimum interval until exact block fill breaks
+        if: matrix.rows == 5000000
         run: |
           export SWEEP=1
           intervals="3 2 1 0"
@@ -128,5 +138,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: validator-measurements-${{ matrix.batch }}
+          name: validator-measurements-${{ matrix.batch }}-${{ matrix.rows }}
           path: results/
