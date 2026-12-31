@@ -1,10 +1,12 @@
 //! Isolated release binary rehearsal. Requires the CI cgroup launcher.
 use qubit_core::{
-    dev_accounts, dev_keypair, genesis_with_accounts, Address, ChainSnapshot, SignedTransaction,
-    Transaction, ValidatorSetKeys,
+    genesis_with_accounts, Address, ChainSnapshot, Encode, SignedTransaction, Transaction,
+    ValidatorSetKeys,
 };
+use qubit_crypto::DsaKeypair;
 use qubit_node::rpc::{rpc_get_block, rpc_get_status, rpc_submit_tx};
 use qubit_storage::ChainStore;
+use std::collections::HashSet;
 use std::net::{SocketAddr, TcpListener};
 use std::path::Path;
 use std::process::{Child, Command};
@@ -12,9 +14,19 @@ use std::time::{Duration, Instant};
 
 const ROWS: usize = 1_000_000;
 
-fn seed(dir: &Path) -> [u8; 32] {
+// Separate funded accounts allow one current nonce each, including at 1,000.
+fn sender(i: u32) -> DsaKeypair {
+    let mut seed = [0xab; 32];
+    seed[..4].copy_from_slice(&i.to_le_bytes());
+    DsaKeypair::from_seed(seed)
+}
+
+fn seed(dir: &Path, senders: &[DsaKeypair]) -> [u8; 32] {
     let keys = ValidatorSetKeys::dev_derived();
-    let mut accounts = dev_accounts();
+    let mut accounts: Vec<_> = senders
+        .iter()
+        .map(|key| (Address::from_public_key(&key.public.0), 1_000_000))
+        .collect();
     for i in accounts.len()..ROWS {
         let mut address = [0; 32];
         address[..8].copy_from_slice(&(i as u64).to_be_bytes());
@@ -60,7 +72,7 @@ fn ports() -> u16 {
         .unwrap()
 }
 
-fn start(dir: &Path, base: u16) -> Group {
+fn start(dir: &Path, base: u16, interval: &str) -> Group {
     let mut nodes = Group(vec![]);
     for id in 0..4 {
         let peers = (0..4)
@@ -83,7 +95,7 @@ fn start(dir: &Path, base: u16) -> Group {
             .args(["--rpc", &addr(port + 4).to_string()])
             .args(["--api-addr", &addr(port + 8).to_string()])
             .args(["--metrics-addr", &addr(port + 12).to_string()])
-            .args(["--bootstrap-peers", &peers, "--min-block-seconds", "4"])
+            .args(["--bootstrap-peers", &peers, "--min-block-seconds", interval])
             .arg("--data-dir")
             .arg(dir.join(id.to_string()))
             .stdout(std::fs::File::create(dir.join(format!("{id}.log"))).unwrap())
@@ -112,51 +124,68 @@ fn agree(nodes: &mut Group, base: u16, after: u64) -> u64 {
 }
 
 fn main() {
+    let count: u32 = std::env::var("BATCH").unwrap().parse().unwrap();
+    assert!(matches!(count, 8 | 100 | 1000));
+    let limit = qubit_core::block::MAX_TRANSACTIONS_PER_BLOCK;
+    assert!(count as usize <= limit);
+    let interval = if count == 1000 { "12" } else { "4" };
+    println!("rows={ROWS} target={count} limit={limit} min_seconds={interval}");
+    let keys: Vec<_> = (0..count).map(sender).collect();
     let dir = tempfile::tempdir().unwrap();
-    let chain = seed(dir.path());
+    let chain = seed(dir.path(), &keys);
     let base = ports();
-    let mut nodes = start(dir.path(), base);
+    let mut nodes = start(dir.path(), base, interval);
     let mut height = agree(&mut nodes, base, 0);
     let rpc = addr(base + 4);
-    let accounts = dev_accounts();
-    let keys: Vec<_> = (0..8).map(dev_keypair).collect();
     let mut batches = 0;
     let mut proposed = 0;
     let started = Instant::now();
     while started.elapsed().as_secs() < 120 || batches < 12 {
-        // One pending nonce per sender. Backpressure follows actual finality.
-        let mut pending = Vec::new();
+        let mut pending = HashSet::new();
+        let batch = Instant::now();
         for (i, key) in keys.iter().enumerate() {
-            let to = accounts[(i + 1) % keys.len()].0;
+            let next = &keys[(i + 1) % keys.len()];
+            let to = Address::from_public_key(&next.public.0);
             let tx = Transaction::transfer(key.public.0, to, 1, batches);
             let signature = key.sign(&tx.signing_bytes(&chain)).0;
             let signed = SignedTransaction { tx, signature };
-            rpc_submit_tx(rpc, &signed).unwrap();
-            pending.push(signed.hash());
+            rpc_submit_tx(rpc, &signed).unwrap_or_else(|e| panic!("submit {i}: {e}"));
+            assert!(pending.insert(signed.hash()));
         }
-        let deadline = Instant::now() + Duration::from_secs(60);
+        println!("submitted={count} ms={}", batch.elapsed().as_millis());
+        // A batch spread across smaller blocks is not a successful trial.
+        let mut loaded = 0;
         while !pending.is_empty() {
             let end = agree(&mut nodes, base, height);
             for h in height + 1..=end {
                 let block = rpc_get_block(rpc, h).unwrap().unwrap();
-                if block.header.proposer == 0 && !block.transactions.is_empty() {
+                let n = block.transactions.len();
+                let mut bytes = Vec::new();
+                block.encode(&mut bytes);
+                let size = bytes.len();
+                let proposer = block.header.proposer;
+                println!("block={h} proposer={proposer} transfers={n} bytes={size}");
+                if n == 0 {
+                    continue;
+                }
+                assert_eq!(n, count as usize, "partial block at {h}");
+                loaded += 1;
+                if proposer == 0 {
                     proposed += 1;
                 }
                 for signed in block.transactions {
-                    pending.retain(|hash| *hash != signed.hash());
+                    assert!(pending.remove(&signed.hash()), "unexpected transfer at {h}");
                 }
             }
             height = end;
-            assert!(Instant::now() < deadline, "pending at {height}");
+            assert!(batch.elapsed().as_secs() < 90, "pending at {height}");
         }
+        assert_eq!(loaded, 1);
         batches += 1;
         let elapsed = started.elapsed().as_secs_f64();
-        let finalized = batches * 8;
+        let finalized = batches * u64::from(count);
         let tps = finalized as f64 / elapsed;
         println!("height={height} finalized={finalized} seconds={elapsed:.2} tps={tps:.3} proposed={proposed}");
     }
-    assert!(
-        proposed > 0,
-        "limited validator never proposed a loaded block"
-    );
+    assert!(proposed > 0, "no full block proposed by seat zero");
 }

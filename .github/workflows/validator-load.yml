@@ -11,15 +11,40 @@ jobs:
   measure:
     runs-on: ubuntu-latest
     timeout-minutes: 22
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        batch: [100, 1000]
+    env:
+      BATCH: ${{ matrix.batch }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # Never modify the checkout or ship binaries with experimental limits.
+      - name: Prepare disposable 1000-transfer protocol experiment
+        if: matrix.batch == 1000
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/experiment"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/experiment"
+          cd "$RUNNER_TEMP/experiment"
+          block=crates/qubit-core/src/block.rs
+          wire=crates/qubit-node/src/rpc/wire.rs
+          grep -Fx 'pub const MAX_TRANSACTIONS_PER_BLOCK: usize = 500;' "$block"
+          grep -Fx 'const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;' "$wire"
+          sed -i '/^pub const MAX_TRANSACTIONS_PER_BLOCK:/s/= 500;/= 1000;/' "$block"
+          sed -i '/^const MAX_FRAME_LEN:/s/= 4 /= 8 /' "$wire"
+          grep -Fx 'pub const MAX_TRANSACTIONS_PER_BLOCK: usize = 1000;' "$block"
+          grep -Fx 'const MAX_FRAME_LEN: usize = 8 * 1024 * 1024;' "$wire"
       - name: Build release node and separate driver
         run: |
+          if [[ "$BATCH" == 1000 ]]; then cd "$RUNNER_TEMP/experiment"; fi
           cargo build --release --locked -p qubit-node --bin qubit-node
           cp target/release/qubit-node "$RUNNER_TEMP/node"
           cargo build --release --locked -p qubit-node --example validator_load
+          cp target/release/examples/validator_load "$RUNNER_TEMP/driver"
       - name: Run loopback peers with only seat zero limited
         shell: bash
         run: |
@@ -52,7 +77,7 @@ jobs:
           ) > samples.log &
           monitor=$!
           result=0
-          timeout 8m target/release/examples/validator_load 2>&1 | tee outcome.log || result=$?
+          timeout 8m "$RUNNER_TEMP/driver" 2>&1 | tee outcome.log || result=$?
           kill "$monitor" || true
           grep . "$CG"/memory.{max,peak,swap.max,swap.peak,events} | tee memory.log
           tail -20 samples.log
@@ -67,7 +92,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: validator-measurements
+          name: validator-measurements-${{ matrix.batch }}
           path: |
             samples.log
             outcome.log
