@@ -1,0 +1,71 @@
+name: Million-account validator
+on:
+  push:
+    branches: [bench/million-validator]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release node and separate driver
+        run: |
+          cargo build --release --locked -p qubit-node --bin qubit-node
+          cp target/release/qubit-node "$RUNNER_TEMP/node"
+          cargo build --release --locked -p qubit-node --example validator_load
+      - name: Run loopback peers with only seat zero limited
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BENCH_NODE="$RUNNER_TEMP/node" BENCH_LAUNCHER="$RUNNER_TEMP/limit"
+          export CG=/sys/fs/cgroup/qubit-bench
+          sudo mkdir "$CG"
+          trap 'sudo rmdir "$CG" || true' EXIT
+          echo 1073741824 | sudo tee "$CG/memory.max"
+          echo 0 | sudo tee "$CG/memory.swap.max"
+          cat > "$BENCH_LAUNCHER" <<'SH'
+          #!/bin/bash
+          set -eu
+          echo $$ | sudo tee "$CG/cgroup.procs" >/dev/null
+          grep -qx "$$" "$CG/cgroup.procs"
+          echo $$ > "$RUNNER_TEMP/target.pid"
+          exec "$@"
+          SH
+          chmod +x "$BENCH_LAUNCHER"
+          (
+            until test -s "$RUNNER_TEMP/target.pid"; do sleep 1; done
+            pid=$(cat "$RUNNER_TEMP/target.pid")
+            while test -r "/proc/$pid/status"; do
+              echo "sample $(date +%s)"
+              grep -E 'VmRSS|VmHWM|VmSwap' "/proc/$pid/status"
+              grep . "$CG"/memory.{current,peak,swap.current,swap.peak}
+              grep -E '^(anon|file) ' "$CG/memory.stat"
+              sleep 1
+            done
+          ) > samples.log &
+          monitor=$!
+          result=0
+          timeout 8m target/release/examples/validator_load 2>&1 | tee outcome.log || result=$?
+          kill "$monitor" || true
+          grep . "$CG"/memory.{max,peak,swap.max,swap.peak,events} | tee memory.log
+          tail -20 samples.log
+          test -s samples.log
+          test "$(cat "$CG/memory.max")" = 1073741824
+          test "$(cat "$CG/memory.swap.max")" = 0
+          test "$(cat "$CG/memory.swap.peak")" = 0
+          grep -qx 'oom 0' "$CG/memory.events"
+          grep -qx 'oom_kill 0' "$CG/memory.events"
+          exit "$result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: validator-measurements
+          path: |
+            samples.log
+            outcome.log
+            memory.log

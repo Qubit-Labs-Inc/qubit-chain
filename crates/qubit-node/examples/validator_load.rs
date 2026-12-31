@@ -1,0 +1,159 @@
+//! Isolated release binary rehearsal. Requires the CI cgroup launcher.
+use qubit_core::{
+    dev_accounts, dev_keypair, genesis_with_accounts, Address, ChainSnapshot, SignedTransaction,
+    Transaction, ValidatorSetKeys,
+};
+use qubit_node::rpc::{rpc_get_block, rpc_get_status, rpc_submit_tx};
+use qubit_storage::ChainStore;
+use std::net::{SocketAddr, TcpListener};
+use std::path::Path;
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+const ROWS: usize = 1_000_000;
+
+fn seed(dir: &Path) -> [u8; 32] {
+    let keys = ValidatorSetKeys::dev_derived();
+    let mut accounts = dev_accounts();
+    for i in accounts.len()..ROWS {
+        let mut address = [0; 32];
+        address[..8].copy_from_slice(&(i as u64).to_be_bytes());
+        accounts.push((Address(address), 1));
+    }
+    let (state, genesis) = genesis_with_accounts(&keys, &accounts);
+    assert_eq!(state.accounts().len(), ROWS);
+    let snapshot = ChainSnapshot::new(0, genesis.hash(), state.export_snapshot(), vec![], vec![]);
+    for id in 0..4 {
+        let data = dir.join(id.to_string());
+        std::fs::create_dir(&data).unwrap();
+        let store = ChainStore::open(data.join(format!("validator-{id}.redb"))).unwrap();
+        store.commit_genesis(&genesis, &snapshot, &keys).unwrap();
+    }
+    *state.chain_id()
+}
+
+struct Group(Vec<Child>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        for child in &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn addr(port: u16) -> SocketAddr {
+    ([127, 0, 0, 1], port).into()
+}
+
+// The node derives peer RPC addresses from a common gossip-to-RPC offset.
+fn ports() -> u16 {
+    (16000..30000)
+        .step_by(16)
+        .find(|&base| {
+            (base..base + 16)
+                .map(|p| TcpListener::bind(addr(p)))
+                .collect::<Result<Vec<_>, _>>()
+                .is_ok()
+        })
+        .unwrap()
+}
+
+fn start(dir: &Path, base: u16) -> Group {
+    let mut nodes = Group(vec![]);
+    for id in 0..4 {
+        let peers = (0..4)
+            .filter(|&other| other != id)
+            .map(|other| format!("{other}@{}", addr(base + other)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let port = base + id;
+        let exe = std::env::var("BENCH_NODE").unwrap();
+        let mut cmd = if id == 0 {
+            let mut capped = Command::new(std::env::var("BENCH_LAUNCHER").unwrap());
+            capped.arg(exe);
+            capped
+        } else {
+            Command::new(exe)
+        };
+        let child = cmd
+            .args(["--id", &id.to_string(), "--dev-keys"])
+            .args(["--listen", &addr(port).to_string()])
+            .args(["--rpc", &addr(port + 4).to_string()])
+            .args(["--api-addr", &addr(port + 8).to_string()])
+            .args(["--metrics-addr", &addr(port + 12).to_string()])
+            .args(["--bootstrap-peers", &peers, "--min-block-seconds", "4"])
+            .arg("--data-dir")
+            .arg(dir.join(id.to_string()))
+            .stdout(std::fs::File::create(dir.join(format!("{id}.log"))).unwrap())
+            .spawn()
+            .unwrap();
+        nodes.0.push(child);
+    }
+    nodes
+}
+
+// Wait for a common finalized height and hash, not just mempool admission.
+fn agree(nodes: &mut Group, base: u16, after: u64) -> u64 {
+    let start = Instant::now();
+    loop {
+        for child in &mut nodes.0 {
+            assert!(child.try_wait().unwrap().is_none(), "node exited");
+        }
+        if let Ok(tip) = rpc_get_status(addr(base + 4)) {
+            if tip.0 > after && (5..8).all(|n| rpc_get_status(addr(base + n)) == Ok(tip)) {
+                return tip.0;
+            }
+        }
+        assert!(start.elapsed().as_secs() < 60, "stalled after {after}");
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn main() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = seed(dir.path());
+    let base = ports();
+    let mut nodes = start(dir.path(), base);
+    let mut height = agree(&mut nodes, base, 0);
+    let rpc = addr(base + 4);
+    let accounts = dev_accounts();
+    let keys: Vec<_> = (0..8).map(dev_keypair).collect();
+    let mut batches = 0;
+    let mut proposed = 0;
+    let started = Instant::now();
+    while started.elapsed().as_secs() < 120 || batches < 12 {
+        // One pending nonce per sender. Backpressure follows actual finality.
+        let mut pending = Vec::new();
+        for (i, key) in keys.iter().enumerate() {
+            let to = accounts[(i + 1) % keys.len()].0;
+            let tx = Transaction::transfer(key.public.0, to, 1, batches);
+            let signature = key.sign(&tx.signing_bytes(&chain)).0;
+            let signed = SignedTransaction { tx, signature };
+            rpc_submit_tx(rpc, &signed).unwrap();
+            pending.push(signed.hash());
+        }
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !pending.is_empty() {
+            let end = agree(&mut nodes, base, height);
+            for h in height + 1..=end {
+                let block = rpc_get_block(rpc, h).unwrap().unwrap();
+                if block.header.proposer == 0 && !block.transactions.is_empty() {
+                    proposed += 1;
+                }
+                for signed in block.transactions {
+                    pending.retain(|hash| *hash != signed.hash());
+                }
+            }
+            height = end;
+            assert!(Instant::now() < deadline, "pending at {height}");
+        }
+        batches += 1;
+        let elapsed = started.elapsed().as_secs_f64();
+        let finalized = batches * 8;
+        let tps = finalized as f64 / elapsed;
+        println!("height={height} finalized={finalized} seconds={elapsed:.2} tps={tps:.3} proposed={proposed}");
+    }
+    assert!(proposed > 0, "limited validator never proposed a loaded block");
+}
