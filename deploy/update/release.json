@@ -1,10 +1,10 @@
 {
   "network": "qubit-testnet-1",
-  "software_version": "0.3.0",
-  "bootstrap_sequence": 1,
+  "software_version": "0.4.0",
+  "bootstrap_sequence": 2,
   "minimum_live_protocol": 3,
   "maximum_protocol": 8,
-  "minimum_automatic_predecessor": null,
+  "minimum_automatic_predecessor": "0.3.0",
   "target": "linux-x86_64-gnu",
   "channel": "https://updates.qubitprotocol.org"
 }

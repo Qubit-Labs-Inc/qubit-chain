@@ -75,7 +75,7 @@ impl ConsensusEngine {
         let (participants, certificate) = self.build_commit_certificate(proposal_hash);
         block.commit_participants = participants;
         block.commit_precommits = certificate;
-        self.commit_finalized_block(block)
+        self.commit_finalized_block(block, "local")
     }
 
     /// Apply a finalized block received from the proposer (gossip/RPC catch-up).
@@ -114,7 +114,7 @@ impl ConsensusEngine {
                 );
             }
         }
-        self.commit_finalized_block(block)
+        self.commit_finalized_block(block, "external")
     }
 
     /// Apply a finalized block from gossip only when behind or confirming the same block.
@@ -145,6 +145,7 @@ impl ConsensusEngine {
             return Err(qubit_core::CoreError::InvalidEncoding);
         }
         self.state.apply_block(block)?;
+        self.observer.reset_window();
         let applied_hashes: HashSet<_> = block.transactions.iter().map(|tx| tx.hash()).collect();
         self.mempool
             .retain(|tx| !applied_hashes.contains(&tx.hash()));
@@ -153,7 +154,7 @@ impl ConsensusEngine {
         self.drop_applied_evidence();
         self.last_finalized_hash = block.hash();
         self.last_commit = block.commit_precommits.clone();
-        Ok(self.chain_snapshot())
+        Ok(self.finalized_snapshot())
     }
 
     /// Carry on from a verified state at `block`, skipping the blocks between.
@@ -162,6 +163,7 @@ impl ConsensusEngine {
     /// this node signed before stays in force for heights above `block`.
     pub fn adopt_checkpoint(&mut self, block: &Block, state: StateMachine) -> Vec<ConsensusEvent> {
         self.state = state;
+        self.observer.reset_window();
         self.finalized_height = block.header.height;
         self.last_finalized_hash = block.hash();
         self.last_commit = block.commit_precommits.clone();
@@ -210,15 +212,18 @@ impl ConsensusEngine {
     /// Forget queued evidence that a finalized block has applied, and evidence
     /// that can no longer be applied (its key is banned or has no stake left).
     fn drop_applied_evidence(&mut self) {
-        let state = &self.state;
+        let state = &mut self.state;
         let next = self.finalized_height + 1;
         self.pending_evidence.retain(|e| {
-            !state.evidence_applied(&e.evidence_hash())
-                && state.clone().apply_evidence_at(e, next).is_ok()
+            !state.evidence_applied(&e.evidence_hash()) && state.preview_evidence(e, next).is_ok()
         });
     }
 
-    pub(crate) fn commit_finalized_block(&mut self, block: Block) -> Vec<ConsensusEvent> {
+    fn commit_finalized_block(
+        &mut self,
+        block: Block,
+        source: &'static str,
+    ) -> Vec<ConsensusEvent> {
         if let Err(e) = self.state.apply_block(&block) {
             tracing::error!(
                 height = block.header.height,
@@ -235,6 +240,12 @@ impl ConsensusEngine {
         self.finalized_height = block.header.height;
         self.drop_applied_evidence();
         self.last_finalized_hash = block.hash();
+        self.observer.finalized(
+            &block,
+            &self.state,
+            self.is_member.then_some(self.validator),
+            source,
+        );
         self.last_commit = block.commit_precommits.clone();
         self.step = ConsensusStep::Commit;
         self.prune_vote_slots();
@@ -243,7 +254,7 @@ impl ConsensusEngine {
         // this proposer's next proposal, so the snapshot must be taken while the
         // finalized state (including queued evidence) is still intact. The node
         // layer persists this atomically with the block.
-        let snapshot = self.chain_snapshot();
+        let snapshot = self.finalized_snapshot();
 
         let mut events = self.start_height(self.height + 1);
         events.push(ConsensusEvent::Finalized {

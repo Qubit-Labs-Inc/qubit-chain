@@ -118,7 +118,7 @@ fn run(seed: u64) -> [u8; 32] {
             nonce_of(&sm, &who),
         );
 
-        match sm.apply_transaction(&signed, ctx) {
+        let changed = sm.audit_changes(|sm| match sm.apply_transaction(&signed, ctx) {
             Ok(()) => {
                 accepted += 1;
                 assert_eq!(
@@ -139,7 +139,8 @@ fn run(seed: u64) -> [u8; 32] {
                     "seed {seed} step {step}: a refused transaction must change nothing"
                 );
             }
-        }
+        });
+        assert_eq!(changed.contains(&who), nonce_of(&sm, &who) != nonce);
 
         // What is saved and loaded is the same state.
         if step % 50 == 49 {

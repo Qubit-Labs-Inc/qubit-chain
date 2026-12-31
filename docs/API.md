@@ -138,3 +138,35 @@ null for a follower. Blocks expose `signer_seats` from the locally stored
 commit certificate. A missing signer in one certificate does not establish
 an outage. Compare seats only inside the same epoch. See the
 [opt-in updater](../deploy/update/README.md).
+
+### User-issued tokens (offline rehearsal only)
+
+The public testnet has no activation for these commands. On the synthetic
+rehearsal chain after the v10 migration, create and send fixed-supply tokens
+using the wallet CLI. Signing stays local. Submission uses the existing binary
+RPC. The HTTP API remains read-only.
+
+```sh
+qubit-node wallet create-asset --name "Moon Token" --symbol MOON --decimals 2 --supply 1000000 --key-file "$KEY" --rpc "$RPC"
+qubit-node wallet send-asset --asset-id "$ID" --to "$TO" --value 75 --key-file "$KEY" --rpc "$RPC"
+```
+
+Amounts are positive integer base units. With 2 decimals, 1000000 units
+display as 10000 tokens and 75 units display as 0.75. Fees remain in QBT.
+Names use 1–64 printable ASCII bytes with no outer spaces. Symbols use 2–12
+uppercase ASCII letters or digits, begin with a letter and cannot be QBT.
+Decimals range from 0 to 18. The signer receives the full supply.
+
+- `GET /v1/assets?after=1&limit=20` returns an `assets` array in ascending ID order. The cursor is exclusive. Use the last returned ID for the next page. The limit is 1–50.
+- `GET /v1/assets/<id>` returns `asset_id`, `creator`, `name`, `symbol`, `decimals`, `supply` and `fixed_supply`. The registry starts at ID 2.
+- `GET /v1/assets/<id>/balances/<address>` returns `asset_id`, `address` and `balance`. An address with no holdings returns zero for an existing asset. ID 1 still uses the original secondary ledger.
+- Supply and balances are decimal strings. Unknown or inactive assets return 404. Invalid IDs, addresses or pagination return 400.
+
+A submission hash acknowledges receipt. Wait for finalization and check the
+registry before sending. Names and symbols are nonunique. Identify an asset by
+its chain and numeric ID. Never infer the assigned ID from a pending transaction.
+The legacy accounts endpoint still reports ID 1 only.
+
+Run the four-process test on loopback with
+`cargo test -p qubit-node --release --locked --test token_network`.
+It uses disposable development keys and temporary stores.

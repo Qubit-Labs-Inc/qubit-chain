@@ -1,0 +1,6 @@
+qubit/issued-assets/rehearsal-1
+parent=rotation-fixture-v9
+snapshot=19 root=15 initial-registry=empty
+create=10 name=ascii:1..64 symbol=upper-alnum:2..12 decimals=0..18 supply=positive-u128
+id=monotonic-u32:2..max credit=signer issuance=fixed
+transfer=8 fees=QBT reserved=0,1

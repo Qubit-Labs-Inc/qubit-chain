@@ -1,0 +1,102 @@
+name: State scaling
+on:
+  pull_request:
+    paths:
+      - crates/qubit-storage/examples/state_scaling.rs
+      - crates/qubit-storage/src/shadow.rs
+      - crates/qubit-storage/src/shadow/**
+      - crates/qubit-storage/examples/recovery_memory.rs
+      - crates/qubit-storage/examples/support/**
+      - crates/qubit-core/src/state/stage.rs
+      - crates/qubit-core/src/state/journal.rs
+      - .github/workflows/state-scaling.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Measure disposable dev chains
+        run: |
+          rustc -Vv
+          lscpu
+          cargo build --release --locked -p qubit-storage --example state_scaling
+          /usr/bin/time -v target/release/examples/state_scaling 15 1000 10000 100000 1000000 > samples.csv
+          python3 - <<'PY'
+          import csv, itertools, statistics
+          with open('samples.csv') as f:
+              for key, group in itertools.groupby(csv.DictReader(f), lambda r: (r['rows'], r['tx'])):
+                  data = list(group)
+                  assert len(data) == 15
+                  for row in data:
+                      row['combined_ns'] = sum(int(row[k]) for k in
+                          ('preview_ns', 'apply_ns', 'export_ns', 'commit_ns'))
+                  print(key, data[0]['snapshot_bytes'], {
+                      k.replace("_ns", "_ms"): round(statistics.median(int(row[k]) for row in data)/1e6, 3)
+                      for k in data[0] if k.endswith('_ns')
+                  }, 'median ms in column order')
+          PY
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          # v0.3.0 predates the example. #42 adds only the benchmark, docs
+          # and workflow to that exact tree. Keep the original runtime as base.
+          ref: ${{ github.event.pull_request.base.sha == '912903545e6db8283a9473f334b84e7b4f1ae34b' && '3df9451e965c712b66e79ba5237e747dc4c90ee9' || github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - name: Alternate base and candidate on the same runner
+        if: github.event_name == 'pull_request'
+        run: |
+          (cd base && cargo build --release --locked -p qubit-storage --example state_scaling)
+          for trial in old1 new1 new2 old2; do
+            exe=target/release/examples/state_scaling
+            if [[ "$trial" == old* ]]; then exe=base/$exe; fi
+            /usr/bin/time -v "$exe" 6 1000 100000 1000000 > "paired-$trial.csv"
+          done
+      - name: Verify experimental shadow commits
+        run: cargo test --release --locked -p qubit-storage --features shadow-accounts
+      - name: Check signed replay and recovery at one million accounts
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p qubit-storage --features shadow-accounts --test address_writes -- \
+            --ignored --exact replay::million_account_signed_replay --nocapture 2>&1 | tee signed.log
+          grep -q '1 passed' signed.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: state-scaling
+          path: |
+            samples.csv
+            signed.log
+            paired-*.csv
+
+  recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Measure signed commits and verify keyed reconstruction
+        run: |
+          echo 'shadow,accounts,phase,rss_kib,peak_kib,file_bytes' > memory.csv
+          for features in '' 'shadow-accounts'; do
+            cargo build --release --locked -p qubit-storage --example recovery_memory --features "$features"
+            for size in 1000 100000 1000000; do
+              target/release/examples/recovery_memory "$size" >> memory.csv
+            done
+          done
+          cat memory.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recovery-memory
+          path: memory.csv

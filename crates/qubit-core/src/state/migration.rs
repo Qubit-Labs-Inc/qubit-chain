@@ -4,8 +4,8 @@
 use super::{CoreError, ProtocolSchedule, StateMachine, STAKING_VERSION};
 
 use super::upgrades::{
-    v4_release, v5_release, v6_release, v7_release, v8_release, Approval, Upgrades,
-    GOVERNANCE_VERSION as LIVE_VERSION, V4, V5, V6, V7, V8,
+    v10_release, v4_release, v5_release, v6_release, v7_release, v8_release, v9_release, Approval,
+    Upgrades, GOVERNANCE_VERSION as LIVE_VERSION, V10, V4, V5, V6, V7, V8, V9,
 };
 const TESTNET_ID: [u8; 32] = [
     0xaf, 0x0b, 0x09, 0xbe, 0xeb, 0xb1, 0x56, 0x7b, 0xc3, 0x3b, 0xc6, 0x88, 0x0b, 0x0d, 0xbb, 0x0f,
@@ -16,10 +16,14 @@ const TESTNET_ID: [u8; 32] = [
 const TESTNET_ACTIVATION: u64 = 92_001;
 
 impl StateMachine {
+    // The test feature only unlocks the synthetic network, never the public chain.
+    pub(super) fn rotation_fixture(id: &[u8; 32]) -> bool {
+        super::REHEARSAL && *id == [0xad; 32]
+    }
+
     /// First v3 block configured in this binary for this chain.
     pub fn live_activation(&self) -> Option<u64> {
-        #[cfg(test)]
-        if self.chain_id == [0xad; 32] {
+        if Self::rotation_fixture(&self.chain_id) {
             return Some(21);
         }
         if self.chain_id == TESTNET_ID {
@@ -46,7 +50,7 @@ impl StateMachine {
                 }
                 return match self.protocol_version_at(height) {
                     LIVE_VERSION => true,
-                    version @ (V4 | V5 | V6 | V7 | V8) => {
+                    version @ (V4 | V5 | V6 | V7 | V8 | V9 | V10) => {
                         let (receipt, digest) = if version == V4 {
                             (&self.upgrades.v4, v4_release())
                         } else if version == V5 {
@@ -55,6 +59,17 @@ impl StateMachine {
                             (&self.upgrades.v6, v6_release())
                         } else if version == V7 {
                             (&self.upgrades.v7, v7_release())
+                        } else if version == V10 {
+                            if !Self::rotation_fixture(&self.chain_id) || self.upgrades.v9.is_none()
+                            {
+                                return false;
+                            }
+                            (&self.upgrades.v10, v10_release())
+                        } else if version == V9 {
+                            if !Self::rotation_fixture(&self.chain_id) {
+                                return false;
+                            }
+                            (&self.upgrades.v9, v9_release())
                         } else {
                             (&self.upgrades.v8, v8_release())
                         };
@@ -98,6 +113,12 @@ impl StateMachine {
         let Some(first) = self.live_activation() else {
             return Ok(());
         };
+        if !self
+            .rotations
+            .valid_at(finalized, self.staking.epoch_blocks)
+        {
+            return Err(CoreError::InvalidEncoding);
+        }
         let entries = self.protocol.activations();
         let mut expected = vec![(0, STAKING_VERSION)];
         if finalized >= first {
@@ -111,6 +132,8 @@ impl StateMachine {
             (&self.upgrades.v6, V6, v6_release),
             (&self.upgrades.v7, V7, v7_release),
             (&self.upgrades.v8, V8, v8_release),
+            (&self.upgrades.v9, V9, v9_release),
+            (&self.upgrades.v10, V10, v10_release),
         ] {
             if let Some(a) = receipt {
                 let &(prior, parent) = expected.last().unwrap();
@@ -167,6 +190,18 @@ impl StateMachine {
                 V6 if self.upgrades.v6.is_none() => v6_release(),
                 V7 if self.upgrades.v7.is_none() => v7_release(),
                 V8 if self.upgrades.v8.is_none() => v8_release(),
+                V9 if self.upgrades.v9.is_none() && Self::rotation_fixture(&self.chain_id) => {
+                    v9_release()
+                }
+                V10 if self.upgrades.v10.is_none() && Self::rotation_fixture(&self.chain_id) => {
+                    v10_release()
+                }
+                V10 if self.upgrades.v10.is_none() => {
+                    return Err(CoreError::UpgradeRequired { height, version })
+                }
+                V9 if self.upgrades.v9.is_none() => {
+                    return Err(CoreError::UpgradeRequired { height, version })
+                }
                 _ => return Ok(()),
             };
             let approval = self
@@ -177,6 +212,8 @@ impl StateMachine {
                 v5: self.upgrades.v5.take(),
                 v6: self.upgrades.v6.take(),
                 v7: self.upgrades.v7.take(),
+                v8: self.upgrades.v8.take(),
+                v9: self.upgrades.v9.take(),
                 ..Default::default()
             };
             match version {
@@ -192,6 +229,8 @@ impl StateMachine {
                     next.v7 = Some(approval);
                 }
                 V8 => next.v8 = Some(approval),
+                V9 => next.v9 = Some(approval),
+                V10 => next.v10 = Some(approval),
                 _ => unreachable!(),
             }
             self.upgrades = next;

@@ -43,6 +43,10 @@ macro_rules! db_err {
 }
 
 mod history;
+mod late_votes;
+mod rotation;
+#[cfg(feature = "shadow-accounts")]
+mod shadow;
 use history::{write_state_copy, STATE_TABLE};
 pub use history::{
     HistoryInfo, HistoryPolicy, StateCopy, DEFAULT_KEEP_BLOCKS, STATE_COPIES, STATE_COPY_EVERY,
@@ -220,6 +224,9 @@ impl ChainStore {
                 .open_table(STATE_TABLE)
                 .map_err(db_err!("open state copies"))?;
         }
+        write
+            .open_table(late_votes::TABLE)
+            .map_err(db_err!("open late votes"))?;
         write.commit().map_err(db_err!("commit init txn"))?;
         Ok(Self {
             db,
@@ -281,7 +288,7 @@ impl ChainStore {
                 };
                 head
             };
-            if let Some(head) = stored_head {
+            if let Some(head) = &stored_head {
                 let height = block.header.height;
                 if height <= head.finalized_height {
                     let same = match blocks.get(height).map_err(db_err!("get block"))? {
@@ -310,6 +317,8 @@ impl ChainStore {
                 }
             }
 
+            #[cfg(not(feature = "shadow-accounts"))]
+            drop(stored_head);
             blocks
                 .insert(block.header.height, block_bytes.as_slice())
                 .map_err(db_err!("insert block"))?;
@@ -328,6 +337,13 @@ impl ChainStore {
                     .map_err(db_err!("open state copies"))?;
                 write_state_copy(&mut states, height, &snapshot.state)?;
             }
+            // Late arrivals can precede persistence of their own block.
+            // Retire only older heights, atomically with the new tip.
+            write
+                .open_table(late_votes::TABLE)
+                .map_err(db_err!("open late votes"))?
+                .retain(|(h, _), _| h >= height)
+                .map_err(db_err!("prune late votes"))?;
             let oldest_kept = policy.oldest_kept(height);
             let too_old: Vec<u64> = blocks
                 .range(1..oldest_kept)
@@ -385,6 +401,11 @@ impl ChainStore {
                 .map_err(db_err!("read vote journal"))?;
             for key in finished {
                 journal.remove(key).map_err(db_err!("prune vote journal"))?;
+            }
+            #[cfg(feature = "shadow-accounts")]
+            {
+                drop(meta);
+                shadow::update(&write, stored_head.as_ref(), snapshot)?;
             }
         }
         write.commit().map_err(db_err!("commit write txn"))?;
@@ -549,6 +570,8 @@ impl ChainStore {
             meta.insert(VALIDATOR_SET_KEY, set_bytes.as_slice())
                 .map_err(db_err!("insert validator set"))?;
         }
+        #[cfg(feature = "shadow-accounts")]
+        shadow::update(&write, None, snapshot)?;
         write.commit().map_err(db_err!("commit write txn"))?;
         Ok(())
     }

@@ -65,6 +65,7 @@ impl FutureMessages {
 impl ConsensusEngine {
     pub fn start_height(&mut self, height: u64) -> Vec<ConsensusEvent> {
         if height != self.height {
+            self.observer.start();
             // A lock only means something within one height.
             self.locked_round = None;
             self.locked_block_hash = None;

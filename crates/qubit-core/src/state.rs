@@ -20,11 +20,27 @@ use crate::validator::{
 };
 use crate::validator_set::ValidatorSetKeys;
 
+mod journal;
+mod stage;
+use journal::Accounts;
+
+pub(crate) const REHEARSAL: bool = cfg!(any(test, feature = "token-rehearsal"));
+
 mod assets;
+#[cfg(feature = "token-rehearsal")]
+pub mod token_rehearsal;
+pub use assets::issued::{Metadata as TokenMetadata, TokenInfo};
+
+/// Only the offline rehearsal network has a token release. A version number
+/// obtained from a different RPC network is insufficient authorization.
+pub fn token_network(chain_id: &[u8; 32], version: u32) -> bool {
+    StateMachine::rotation_fixture(chain_id) && version == upgrades::V10
+}
 mod epoch;
 pub mod metadata;
 mod migration;
 mod restore;
+pub mod rotations;
 mod snapshot;
 pub mod upgrades;
 mod views;
@@ -102,10 +118,12 @@ pub struct StateMachine {
     /// Which rule set applies at which height.
     protocol: ProtocolSchedule,
     upgrades: Upgrades,
+    rotations: rotations::RotationPlan,
     pool: crate::pool::Pool,
     assets: assets::Secondary,
+    issued: assets::issued::TokenRegistry,
     metadata: metadata::Metadata,
-    accounts: BTreeMap<Address, Account>,
+    accounts: Accounts,
     /// Bonded stake per validator, indexed by id.
     validator_bonds: Vec<Amount>,
     applied_evidence_hashes: HashSet<[u8; 32]>,
@@ -142,11 +160,13 @@ impl StateMachine {
             chain_id: derive_chain_id(network, &validator_set),
             protocol: ProtocolSchedule::default(),
             upgrades: Upgrades::default(),
+            rotations: Default::default(),
             pool: Default::default(),
             assets: Default::default(),
+            issued: Default::default(),
             metadata: Default::default(),
             validator_set,
-            accounts: BTreeMap::new(),
+            accounts: Accounts::default(),
             validator_bonds: vec![0; count],
             applied_evidence_hashes: HashSet::new(),
             consecutive_absent_blocks: vec![0; count],
@@ -271,6 +291,12 @@ impl StateMachine {
         height: u64,
     ) -> Result<(), CoreError> {
         if self.protocol_version_at(height) >= STAKING_VERSION {
+            if self.upgrades.v9.is_some() {
+                return self
+                    .rotations
+                    .evidence_owner(self, evidence, height)
+                    .map(|_| ());
+            }
             evidence.verify_signer(&self.chain_id)
         } else {
             evidence.verify(&self.chain_id, &self.validator_set)
@@ -350,33 +376,13 @@ impl StateMachine {
     /// proposal: downtime accounting uses `last_commit_precommits`, which the
     /// proposer chose and which is verified here like on any other path.
     pub fn preview_state_root_after_proposal(&self, block: &Block) -> Result<[u8; 32], CoreError> {
-        let mut sim = self.clone();
-        let mut preview = block.clone();
-        preview.commit_participants = ValidatorBitmap::default();
-        preview.commit_precommits = Vec::new();
-        sim.apply_block_contents(&preview, false)?;
-        Ok(sim.state_root())
+        self.clone().preview_contents(block)
     }
 
-    /// Apply a finalized block, or change nothing.
-    ///
-    /// The block is applied to a copy and the copy replaces the live state only
-    /// once every check has passed, including the state root. Applying in
-    /// place left earlier transfers and slashes behind whenever a later step,
-    /// or the final root comparison, failed, so a rejected block could still
-    /// change balances and make this node disagree with every other node.
+    /// Apply a finalized block, or change nothing. Rejected account writes
+    /// roll back and all other staged fields are discarded.
     pub fn apply_block(&mut self, block: &Block) -> Result<(), CoreError> {
-        let mut staged = self.clone();
-        staged.apply_block_contents(block, true)?;
-        let got = staged.state_root();
-        if block.header.state_root != got {
-            return Err(CoreError::InvalidStateRoot {
-                expected: block.header.state_root,
-                got,
-            });
-        }
-        *self = staged;
-        Ok(())
+        self.execute(block, false).map(|_| ())
     }
 
     fn apply_block_contents(&mut self, block: &Block, verify_cert: bool) -> Result<(), CoreError> {
@@ -552,6 +558,10 @@ impl StateMachine {
         evidence: &EquivocationEvidence,
         height: u64,
     ) -> Result<(), CoreError> {
+        if self.upgrades.v9.is_some() {
+            let owner = self.rotations.evidence_owner(self, evidence, height)?;
+            return self.penalize_authority(evidence, &owner);
+        }
         evidence.verify_signer(&self.chain_id)?;
         if evidence.vote_a.vote.height >= height {
             return Err(CoreError::InvalidEvidence(
@@ -581,7 +591,17 @@ impl StateMachine {
             }
             Some(_) => {}
         }
-        match self.registry.get(&evidence.signer) {
+        self.penalize_authority(evidence, &evidence.signer)
+    }
+
+    // The caller verifies the signatures and resolves the registry owner at
+    // the offence height. Replay identity always uses the original evidence.
+    fn penalize_authority(
+        &mut self,
+        evidence: &EquivocationEvidence,
+        owner: &crate::ValidatorKey,
+    ) -> Result<(), CoreError> {
+        match self.registry.get(owner) {
             None => {
                 return Err(CoreError::InvalidEvidence(
                     "evidence is against a key with no stake".into(),
@@ -603,8 +623,8 @@ impl StateMachine {
             });
         }
         self.registry
-            .slash(&evidence.signer, self.staking.equivocation_slash_bps)?;
-        self.registry.ban(&evidence.signer)?;
+            .slash(owner, self.staking.equivocation_slash_bps)?;
+        self.registry.ban(owner)?;
         Ok(())
     }
 
@@ -880,11 +900,11 @@ impl StateMachine {
         self.validate_and_plan(signed, ctx).map(|_| ())
     }
 
-    fn validate_and_plan(
+    fn validate_envelope(
         &self,
         signed: &SignedTransaction,
         ctx: TxContext,
-    ) -> Result<Option<crate::pool::Settlement>, CoreError> {
+    ) -> Result<(Address, Amount, Amount), CoreError> {
         if !signed.verify(&self.chain_id) {
             return Err(CoreError::InvalidSignature);
         }
@@ -934,10 +954,23 @@ impl StateMachine {
             return Err(CoreError::Overflow);
         }
 
+        Ok((sender, sender_acct.balance - fee, charge.tip))
+    }
+
+    fn validate_and_plan(
+        &self,
+        signed: &SignedTransaction,
+        ctx: TxContext,
+    ) -> Result<Option<crate::pool::Settlement>, CoreError> {
+        let (sender, spendable, tip) = self.validate_envelope(signed, ctx)?;
         let key = &signed.tx.sender;
+        if self.check_issued(signed, ctx, sender, tip)? {
+            return Ok(None);
+        }
         match &signed.tx.body {
+            TxBody::CreateAsset { .. } => return Err(CoreError::InvalidAssetTransfer),
             TxBody::Pool(action) => {
-                if !(upgrades::V7..=upgrades::V8).contains(&ctx.protocol_version)
+                if !(upgrades::V7..=upgrades::V10).contains(&ctx.protocol_version)
                     || self.protocol_version_at(ctx.height) != ctx.protocol_version
                     || self.upgrades.v7.is_none()
                 {
@@ -945,7 +978,7 @@ impl StateMachine {
                 }
                 // Reserve the native fee first. A withdrawal cannot fund its own fee.
                 let wallet = crate::pool::Pair {
-                    native: sender_acct.balance - fee,
+                    native: spendable,
                     secondary: self.assets.balance(sender),
                 };
                 let plan = self
@@ -958,7 +991,7 @@ impl StateMachine {
                     } else {
                         self.accounts.get(&proposer).map_or(0, |a| a.balance)
                     };
-                    balance.checked_add(charge.tip).ok_or(CoreError::Overflow)?;
+                    balance.checked_add(tip).ok_or(CoreError::Overflow)?;
                 }
                 return Ok(Some(plan));
             }
@@ -971,6 +1004,9 @@ impl StateMachine {
                 }
             }
             TxBody::Bond { kem_key, amount } => {
+                if self.rotations.blocks_bond(key, &self.registry) {
+                    return Err(CoreError::InvalidUpgrade("reserved consensus signer"));
+                }
                 self.registry
                     .check_bond(key, kem_key, *amount, self.min_bond()?)?;
             }
@@ -982,7 +1018,7 @@ impl StateMachine {
             TxBody::AssetTransfer {
                 asset_id, value, ..
             } => {
-                if !(upgrades::V6..=upgrades::V8).contains(&ctx.protocol_version)
+                if !(upgrades::V6..=upgrades::V10).contains(&ctx.protocol_version)
                     || self.protocol_version_at(ctx.height) != ctx.protocol_version
                     || self.upgrades.v6.is_none()
                     || *asset_id != assets::SECONDARY_ID
@@ -993,13 +1029,28 @@ impl StateMachine {
                 }
                 // Refuse a tip overflow before moving any secondary funds.
                 if let Some(proposer) = ctx.proposer.filter(|p| *p != sender) {
-                    let tip = self.fee_charge(signed, ctx)?.tip;
                     self.accounts
                         .get(&proposer)
                         .map_or(0, |a| a.balance)
                         .checked_add(tip)
                         .ok_or(CoreError::Overflow)?;
                 }
+            }
+            TxBody::RotateSigner { .. } => {
+                if self.upgrades.v9.is_none()
+                    || !(upgrades::V9..=upgrades::V10).contains(&ctx.protocol_version)
+                    || self.protocol_version_at(ctx.height) != ctx.protocol_version
+                {
+                    return Err(CoreError::InvalidUpgrade("signer rotation is inactive"));
+                }
+                if let Some(proposer) = ctx.proposer.filter(|p| *p != sender) {
+                    self.accounts
+                        .get(&proposer)
+                        .map_or(0, |a| a.balance)
+                        .checked_add(tip)
+                        .ok_or(CoreError::Overflow)?;
+                }
+                self.rotations.check_assignment(self, ctx.height, signed)?;
             }
             TxBody::SetValidatorName { name } => self.check_name(key, name, ctx)?,
             TxBody::Unjail => self.registry.check_unjail(key, ctx.height)?,
@@ -1058,6 +1109,10 @@ impl StateMachine {
         // refuses before changing anything, so a failure here leaves the
         // accounts untouched too.
         match &signed.tx.body {
+            TxBody::CreateAsset { .. } => self.issued.apply(sender, &signed.tx.body)?,
+            TxBody::AssetTransfer { asset_id, .. } if *asset_id > assets::SECONDARY_ID => {
+                self.issued.apply(sender, &signed.tx.body)?;
+            }
             TxBody::Transfer { .. } | TxBody::Pool(_) => {}
             TxBody::AssetTransfer {
                 recipient, value, ..
@@ -1072,6 +1127,10 @@ impl StateMachine {
             TxBody::BeginUnbond { amount } => {
                 let release = self.release_height(ctx.height)?;
                 self.registry.begin_unbond(key, *amount, release)?;
+            }
+            TxBody::RotateSigner { first, proof } => {
+                self.rotations
+                    .record(self.chain_id, *key, *first, proof.incoming.0)
             }
             TxBody::SetValidatorName { name } => {
                 self.metadata.names.insert(sender, name.clone());
@@ -1153,9 +1212,12 @@ impl StateMachine {
         self.release_vested(height)?;
         if self.is_epoch_boundary(height) {
             self.run_epoch_boundary(height)?;
-            if (GOVERNANCE_VERSION..=upgrades::V8).contains(&protocol_version) {
+            if (GOVERNANCE_VERSION..=upgrades::V10).contains(&protocol_version) {
                 self.settle_upgrades(height)?;
             }
+        }
+        if self.upgrades.v9.is_some() {
+            self.rotations.retire(&self.registry, &self.active_sets);
         }
         Ok(())
     }
@@ -1206,8 +1268,12 @@ impl StateMachine {
     pub fn state_root(&self) -> [u8; 32] {
         let mut buf = Vec::new();
         if self.protocol.has_governance() {
-            buf.extend_from_slice(if self.upgrades.v8.is_some() {
-                &b"qubit-state-root/v13"[..]
+            buf.extend_from_slice(if self.upgrades.v10.is_some() {
+                &b"qubit-state-root/v15"[..]
+            } else if self.upgrades.v9.is_some() {
+                b"qubit-state-root/v14"
+            } else if self.upgrades.v8.is_some() {
+                b"qubit-state-root/v13"
             } else if self.upgrades.v7.is_some() {
                 b"qubit-state-root/v12"
             } else if self.upgrades.v6.is_some() {
@@ -1225,12 +1291,18 @@ impl StateMachine {
                 if self.upgrades.v6.is_some() {
                     if self.upgrades.v7.is_some() {
                         self.pool.encode(&mut buf);
+                        if self.upgrades.v9.is_some() {
+                            self.rotations.encode_canonical(&mut buf);
+                        }
                     }
                     self.assets.encode(&mut buf);
                 }
             }
         } else {
             buf.extend_from_slice(b"qubit-state-root/v7");
+        }
+        if self.upgrades.v10.is_some() {
+            self.issued.encode(&mut buf);
         }
         self.chain_id.encode(&mut buf);
 
@@ -1266,15 +1338,35 @@ impl StateMachine {
             hash.encode(&mut buf);
         }
 
-        let mut entries: Vec<_> = self.accounts.iter().collect();
-        entries.sort_by_key(|(id, _)| id.0);
-        (entries.len() as u32).encode(&mut buf);
-        for (id, acct) in entries {
+        // Batch boundaries must never enter the canonical byte stream.
+        // Keep the small-state path on a single buffer.
+        (self.accounts.len() as u32).encode(&mut buf);
+        #[cfg(test)]
+        let mut reference = buf.clone();
+        let mut hash = qubit_crypto::hash::HashWriter::default();
+        for (id, acct) in self.accounts.iter() {
             id.0.encode(&mut buf);
             acct.balance.encode(&mut buf);
             acct.nonce.encode(&mut buf);
+            if buf.len() >= 32 * 1024 {
+                hash.write(&buf);
+                buf.clear();
+            }
         }
-        hash256(&buf)
+        hash.write(&buf);
+        let root = hash.finish();
+        #[cfg(test)]
+        {
+            let mut sorted: Vec<_> = self.accounts.iter().collect();
+            sorted.sort_by_key(|(id, _)| id.0);
+            for (id, acct) in sorted {
+                id.0.encode(&mut reference);
+                acct.balance.encode(&mut reference);
+                acct.nonce.encode(&mut reference);
+            }
+            assert_eq!(root, hash256(&reference));
+        }
+        root
     }
 
     pub fn validator_bonded_stake(&self, id: ValidatorId) -> Result<Amount, CoreError> {
@@ -1398,12 +1490,16 @@ impl StateMachine {
     /// for downtime accounting). Persisting them directly lets a restarted node
     /// resume without re-applying its entire local history.
     pub fn export_snapshot(&self) -> StateSnapshot {
-        let mut accounts: Vec<(Address, Account)> = self
-            .accounts
-            .iter()
-            .map(|(a, acc)| (*a, acc.clone()))
-            .collect();
-        accounts.sort_by_key(|(a, _)| a.0);
+        self.export_snapshot_reusing(Vec::new())
+    }
+
+    /// Reuse only allocation capacity. Always read every row from current state.
+    pub fn export_snapshot_reusing(&self, mut accounts: Vec<(Address, Account)>) -> StateSnapshot {
+        accounts.clear();
+        if accounts.capacity() < self.accounts.len() {
+            accounts.reserve_exact(self.accounts.len().saturating_add(64));
+        }
+        accounts.extend(self.accounts.iter().map(|(a, acc)| (*a, acc.clone())));
         let mut applied_evidence_hashes: Vec<[u8; 32]> =
             self.applied_evidence_hashes.iter().copied().collect();
         applied_evidence_hashes.sort();
@@ -1411,8 +1507,10 @@ impl StateMachine {
             chain_id: self.chain_id,
             protocol: self.protocol.clone(),
             upgrades: self.upgrades.clone(),
+            rotations: self.rotations.clone(),
             pool: self.pool.clone(),
             assets: self.assets.clone(),
+            issued: self.issued.clone(),
             metadata: self.metadata.clone(),
             accounts,
             validator_bonds: self.validator_bonds.clone(),
@@ -1434,6 +1532,22 @@ impl StateMachine {
         snapshot: StateSnapshot,
     ) -> Result<Self, CoreError> {
         snapshot.staking.validate()?;
+        if snapshot.upgrades.v10.is_none() && snapshot.issued != Default::default() {
+            return Err(CoreError::InvalidEncoding);
+        }
+        if snapshot.upgrades.v10.is_some()
+            && (snapshot.upgrades.v9.is_none() || !Self::rotation_fixture(&snapshot.chain_id))
+        {
+            return Err(CoreError::InvalidEncoding);
+        }
+        if let Some(a) = &snapshot.upgrades.v9 {
+            if !Self::rotation_fixture(&snapshot.chain_id) || snapshot.upgrades.v8.is_none() {
+                return Err(CoreError::InvalidEncoding);
+            }
+            snapshot.rotations.validate_history(&snapshot, a.first)?;
+        } else if snapshot.rotations != Default::default() {
+            return Err(CoreError::InvalidEncoding);
+        }
         if snapshot.upgrades.v8.is_some() && snapshot.upgrades.v7.is_none() {
             return Err(CoreError::InvalidEncoding);
         }
@@ -1483,7 +1597,7 @@ impl StateMachine {
             .iter()
             .try_fold(0 as Amount, |acc, b| acc.checked_add(*b))
             .ok_or(CoreError::InvalidEncoding)?;
-        let mut accounts = BTreeMap::new();
+        let mut accounts = Accounts::default();
         for (addr, acct) in snapshot.accounts {
             accounts.insert(addr, acct);
         }
@@ -1493,8 +1607,10 @@ impl StateMachine {
             chain_id: snapshot.chain_id,
             protocol: snapshot.protocol,
             upgrades: snapshot.upgrades,
+            rotations: snapshot.rotations,
             pool: snapshot.pool,
             assets: snapshot.assets,
+            issued: snapshot.issued,
             metadata: snapshot.metadata,
             validator_set,
             accounts,
@@ -1514,6 +1630,35 @@ impl StateMachine {
 mod tests {
     use super::*;
     use crate::codec::Decode;
+
+    #[test]
+    fn snapshot_refill_and_streaming_cross_batch_boundaries() {
+        let mut sm = StateMachine::new_for_network("qubit-devnet", ValidatorSetKeys::dev_derived());
+        let mut spare = Vec::new();
+        for i in 0..3000u64 {
+            let key = Address(hash256(&i.to_le_bytes()));
+            sm.insert_account(
+                key,
+                Account {
+                    balance: u128::from(i),
+                    nonce: i,
+                },
+            );
+            if matches!(i, 0 | 511 | 1023 | 2047 | 2999) {
+                // In core tests state_root also verifies against the old single buffer.
+                let root = sm.state_root();
+                let snapshot = sm.export_snapshot_reusing(spare);
+                assert_eq!(snapshot, sm.export_snapshot());
+                let restored =
+                    StateMachine::from_snapshot(ValidatorSetKeys::dev_derived(), snapshot.clone())
+                        .unwrap();
+                assert_eq!(root, restored.state_root());
+                spare = snapshot.accounts;
+                spare.reverse();
+                spare.push((key, Account::new(0)));
+            }
+        }
+    }
 
     #[test]
     fn the_root_changes_with_every_part_of_consensus_state() {
@@ -2062,6 +2207,39 @@ mod tests {
             sm.apply_block(&block),
             Err(CoreError::TooManyTransactions { .. })
         ));
+    }
+
+    #[test]
+    fn exclusive_preview_matches_copy_and_never_leaks_writes() {
+        let (mut sm, genesis) = dev_genesis();
+        let before = sm.export_snapshot();
+        let sender = dev_keypair(0);
+        let recipient = Address([79; 32]);
+        let good = signed_transfer(&sender, recipient, 5, 0);
+        let second = signed_transfer(&sender, recipient, 7, 1);
+        let mut block = block_with_cert(&sm, &genesis, &[0, 1, 2, 3]);
+        let pool = vec![good.clone(), good.clone(), second.clone()];
+        let (_, txs) = sm.select_proposal_contents(1, &[], &pool);
+        assert_eq!(txs, vec![good.clone(), second]);
+        assert_eq!(sm.export_snapshot(), before);
+        block.transactions = txs;
+        let expected = sm.preview_state_root_after_proposal(&block).unwrap();
+        assert_eq!(sm.preview_proposal(&block), Ok(expected));
+        assert_eq!(sm.export_snapshot(), before);
+        block.transactions.push(good);
+        assert_eq!(
+            sm.preview_proposal(&block),
+            Err(CoreError::InvalidNonce {
+                expected: 2,
+                got: 0
+            })
+        );
+        assert_eq!(sm.export_snapshot(), before);
+        block.transactions.pop();
+        block.header.state_root = expected;
+        (block.commit_participants, block.commit_precommits) = commit_cert(&block, &[0, 1, 2, 3]);
+        sm.audit_block(&block);
+        assert_eq!(sm.account(&recipient).unwrap().balance, 12);
     }
 
     #[test]

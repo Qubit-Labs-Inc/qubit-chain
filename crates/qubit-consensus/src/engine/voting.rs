@@ -10,6 +10,18 @@ impl ConsensusEngine {
     /// precommit merely lost the race to the first quorum would be counted
     /// absent and, over enough blocks, slashed for downtime.
     fn absorb_late_precommit(&mut self, signed: SignedVote) {
+        self.merge_precommit(signed, false);
+    }
+
+    /// Recheck disk records against the restored tip before starting its child.
+    /// Replays must neither append to the journal nor count as new arrivals.
+    pub fn restore_late_precommits(&mut self, votes: impl IntoIterator<Item = SignedVote>) {
+        for signed in votes {
+            self.merge_precommit(signed, true);
+        }
+    }
+
+    fn merge_precommit(&mut self, signed: SignedVote, replay: bool) {
         let vote = &signed.vote;
         let Some(first) = self.last_commit.first() else {
             return;
@@ -38,6 +50,17 @@ impl ConsensusEngine {
             || !signing::verify_vote(self.state.chain_id(), &previous, vote, &signed.signature)
         {
             return;
+        }
+        if !replay {
+            if let Some(journal) = self.vote_journal.as_mut() {
+                if let Err(error) = journal.record_late_precommit(&signed) {
+                    // This is participation evidence, never signing authority.
+                    // Retain the verified vote in memory even if the cache fails.
+                    tracing::warn!(%error, height=vote.height, seat=vote.validator,
+                        "late precommit may be lost on restart");
+                }
+            }
+            self.observer.late(vote);
         }
         self.last_commit.push(signed);
         self.last_commit.sort_by_key(|s| s.vote.validator);
@@ -214,6 +237,11 @@ impl ConsensusEngine {
             }
         }
 
+        if !self.signed_precommits.contains_key(&vote.validator) && vote.validator != self.validator
+        {
+            tracing::trace!(target: "qubit_participation",height=vote.height,round=vote.round,
+                seat=vote.validator,elapsed_us=self.observer.elapsed_us(), "peer precommit recorded");
+        }
         self.precommits.insert(vote.validator, vote);
         self.signed_precommits.insert(signed.vote.validator, signed);
     }

@@ -3,6 +3,9 @@
 //! Every command that signs asks the node for the network's chain id first, so
 //! a signature made here is only ever valid on the network it was made for.
 
+pub mod rotation;
+mod tokens;
+
 use std::collections::HashMap;
 use std::env;
 use std::net::SocketAddr;
@@ -16,7 +19,7 @@ use qubit_crypto::{DsaKeypair, KEM_PUBKEY_LEN};
 
 use qubit_node::rpc::{self, StakeStatus};
 
-const USAGE: &str = "usage: qubit-node wallet <address|balance|send|send-asset|add-liquidity|remove-liquidity|swap|bond|unbond|unjail|stake|set-name|propose-upgrade|ready|withdraw-readiness> ...";
+const USAGE: &str = "usage: qubit-node wallet <address|balance|send|create-asset|send-asset|add-liquidity|remove-liquidity|swap|bond|unbond|unjail|stake|set-name|propose-upgrade|ready|withdraw-readiness> ...";
 
 /// Who signs. A dev account is only a signing key. A validator's key file or a
 /// dev validator also carries the transport key a Bond must register.
@@ -50,29 +53,7 @@ pub fn run_wallet() -> Result<(), String> {
                 body: TxBody::Pool(action),
             })
         }
-        "send-asset" => {
-            let asset_id = flags
-                .need("asset-id")?
-                .parse::<u32>()
-                .map_err(|_| "invalid --asset-id")?;
-            let recipient =
-                Address::from_hex(flags.need("to")?).map_err(|_| "invalid --to hex address")?;
-            let value = flags.amount("value")?;
-            if asset_id != 1 || value == 0 {
-                return Err("expected asset ID 1 and a positive value".into());
-            }
-            submit(&flags, |sender, nonce| Transaction {
-                sender,
-                nonce,
-                fee_cap: 0,
-                tip: 0,
-                body: TxBody::AssetTransfer {
-                    asset_id,
-                    recipient,
-                    value,
-                },
-            })
-        }
+        "create-asset" | "send-asset" => tokens::submit_asset(command, &flags),
         "address" => wallet_address(&flags),
         "balance" => wallet_balance(&flags),
         "send" => wallet_send(&flags),
@@ -386,11 +367,7 @@ fn submit(
     {
         return Err("pool operations require protocol v7".into());
     }
-    if matches!(body.body, TxBody::AssetTransfer { .. })
-        && info.protocol_version < qubit_core::state::upgrades::V6
-    {
-        return Err("asset transfers require protocol v6".into());
-    }
+    tokens::check_network(&body.body, &info)?;
     if matches!(body.body, TxBody::SetValidatorName { .. })
         && info.protocol_version < qubit_core::state::upgrades::V5
     {

@@ -25,6 +25,8 @@ mod finalize;
 mod journal;
 mod liveness;
 pub(crate) mod mempool;
+mod participation;
+pub use participation::Participation;
 mod proposal;
 mod rounds;
 use rounds::FutureMessages;
@@ -36,6 +38,8 @@ mod voting;
 mod sim;
 #[cfg(test)]
 mod sim_byzantine;
+#[cfg(test)]
+mod sim_latency;
 #[cfg(test)]
 mod sim_membership;
 #[cfg(test)]
@@ -121,6 +125,7 @@ pub enum ConsensusEvent {
 pub struct ConsensusEngine {
     pub validator: ValidatorId,
     signing_key: DsaKeypair,
+    staged_signer: Option<DsaKeypair>,
     validator_set: ValidatorSetKeys,
     /// The validators of the current height, as votes are read against them.
     /// Replaced at every height, because under staking the set changes by epoch.
@@ -150,6 +155,7 @@ pub struct ConsensusEngine {
     prevotes: HashMap<ValidatorId, Vote>,
     precommits: HashMap<ValidatorId, Vote>,
     state: StateMachine,
+    snapshot_rows: Vec<(qubit_core::Address, qubit_core::Account)>,
     finalized_height: u64,
     last_finalized_hash: [u8; 32],
     mempool: Vec<SignedTransaction>,
@@ -184,6 +190,7 @@ pub struct ConsensusEngine {
     /// is dropped on arrival, and a validator locked on a block can never get
     /// it re-proposed. Bounded; see [`MAX_BUFFERED_ROUNDS_AHEAD`].
     future: FutureMessages,
+    observer: participation::Observer,
     /// The commit (signed precommits) that finalized the last block. Carried
     /// into our next proposal so every node accounts participation identically.
     last_commit: Vec<SignedVote>,
@@ -215,6 +222,7 @@ impl ConsensusEngine {
         Self {
             validator,
             signing_key,
+            staged_signer: None,
             validator_set,
             view,
             retry_order: Default::default(),
@@ -232,6 +240,7 @@ impl ConsensusEngine {
             prevotes: HashMap::new(),
             precommits: HashMap::new(),
             state,
+            snapshot_rows: Vec::new(),
             finalized_height: 0,
             last_finalized_hash: [0u8; 32],
             mempool: Vec::new(),
@@ -250,6 +259,7 @@ impl ConsensusEngine {
             proposal_slots: HashMap::new(),
             ahead: HashMap::new(),
             future: FutureMessages::default(),
+            observer: Default::default(),
             last_commit: Vec::new(),
             vote_journal: None,
         }
@@ -306,6 +316,41 @@ impl ConsensusEngine {
             .collect();
         engine.pending_evidence = snapshot.pending_evidence;
         Ok(engine)
+    }
+
+    /// Resume under a public staking identity only when durable state assigns
+    /// this distinct signing key to its seat at the next height. Consume the
+    /// engine so an unsuccessful check cannot leave a partially rebound signer.
+    pub fn resume_delegated(
+        mut self,
+        authority: qubit_core::registry::ValidatorKey,
+    ) -> Result<Self, &'static str> {
+        use qubit_core::SigningKeys;
+        let next = self
+            .finalized_height
+            .checked_add(1)
+            .ok_or("invalid finalized height")?;
+        if self.height != 0
+            || self.finalized_height == 0
+            || !self.state.supports_height(next)
+            || authority == self.signing_key.public.0
+        {
+            return Err("expected a supported restart with a distinct consensus signer");
+        }
+        let seat = self
+            .state
+            .active_set_at(next)
+            .and_then(|set| set.position_of(&authority))
+            .ok_or("authority has no active seat")?;
+        if self.state.view_at(next).signing_key(seat as ValidatorId)
+            != Some(&self.signing_key.public)
+        {
+            return Err("consensus key does not match finalized delegation");
+        }
+        self.own_key = authority;
+        // start_height refreshes membership after journal restoration.
+        self.is_member = false;
+        Ok(self)
     }
 
     /// Rebuild engine state from dev genesis (used when peer chain diverged).
@@ -369,10 +414,34 @@ impl ConsensusEngine {
     /// per-finalization snapshot and to record the genesis/head after a cold
     /// start or divergence rebuild.
     pub fn chain_snapshot(&self) -> ChainSnapshot {
+        self.snapshot_with(Vec::new())
+    }
+
+    /// Accept at most one cleared allocation after its event has been persisted.
+    /// A missed return, another pending event or a checkpoint only costs a refill.
+    pub fn recycle_snapshot(&mut self, snapshot: ChainSnapshot) {
+        let mut rows = snapshot.state.accounts;
+        rows.clear();
+        if rows.capacity()
+            <= 64 * 1024 * 1024 / std::mem::size_of::<(qubit_core::Address, qubit_core::Account)>()
+        {
+            self.snapshot_rows = rows;
+        }
+    }
+
+    fn finalized_snapshot(&mut self) -> ChainSnapshot {
+        let rows = std::mem::take(&mut self.snapshot_rows);
+        self.snapshot_with(rows)
+    }
+
+    fn snapshot_with(
+        &self,
+        rows: Vec<(qubit_core::Address, qubit_core::Account)>,
+    ) -> ChainSnapshot {
         ChainSnapshot::new(
             self.finalized_height,
             self.last_finalized_hash,
-            self.state.export_snapshot(),
+            self.state.export_snapshot_reusing(rows),
             self.pending_evidence.clone(),
             self.mempool.clone(),
         )
@@ -414,6 +483,9 @@ impl ConsensusEngine {
     /// seat order. The node layer uses it to tell which connected peer is
     /// which validator.
     pub fn view_keys(&self) -> Vec<[u8; qubit_crypto::DSA_PUBKEY_LEN]> {
+        if let Some(set) = self.state.active_set_at(self.height) {
+            return set.members.iter().map(|member| member.key).collect();
+        }
         use qubit_core::SigningKeys;
         self.view
             .ids()
@@ -431,16 +503,50 @@ impl ConsensusEngine {
         self.is_member
     }
 
+    /// Provision before startup. A local file alone cannot assign a seat.
+    pub fn stage_consensus_signer(&mut self, key: DsaKeypair) -> Result<(), &'static str> {
+        if key.public.0 == self.own_key || self.staged_signer.is_some() {
+            return Err("expected one distinct consensus signer");
+        }
+        self.staged_signer = Some(key);
+        self.refresh_view();
+        Ok(())
+    }
+
+    // Keep the same journal and transport identity across the boundary.
+    // Missing or mismatched material leaves this node following without voting.
+    fn select_signer(&mut self, expected: &qubit_crypto::DsaPublicKey) -> bool {
+        if self.signing_key.public == *expected {
+            return true;
+        }
+        if self
+            .staged_signer
+            .as_ref()
+            .is_some_and(|k| k.public == *expected)
+        {
+            self.signing_key = self.staged_signer.take().expect("matched staged signer");
+            return true;
+        }
+        false
+    }
+
     /// Load the validators of the current height and find this node's seat in
     /// them by its public key. Before staking the configured validator number
     /// is authoritative, as it always was.
     pub(crate) fn refresh_view(&mut self) {
         let view = self.state.view_at(self.height);
         if self.state.protocol_version_at(self.height) >= STAKING_VERSION {
-            match view.position_of(&self.own_key) {
+            use qubit_core::SigningKeys;
+            let seat = match self.state.active_set_at(self.height) {
+                Some(set) => set.position_of(&self.own_key).map(|i| i as ValidatorId),
+                None => view.position_of(&self.own_key),
+            };
+            match seat {
                 Some(id) => {
                     self.validator = id;
-                    self.is_member = true;
+                    self.is_member = view
+                        .signing_key(id)
+                        .is_some_and(|key| self.select_signer(key));
                 }
                 None => self.is_member = false,
             }

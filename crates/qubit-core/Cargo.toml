@@ -7,3 +7,13 @@ description = "Core types, account model, transactions, and state machine for qu
 
 [dependencies]
 qubit-crypto.workspace = true
+
+[dev-dependencies]
+redb.workspace = true
+tempfile = "3"
+
+[features]
+# Only node tests opt in. Never select this fixture network in a release.
+token-rehearsal = []
+# Offline differential replay only. Never enabled by the validator.
+test-account-changes = []

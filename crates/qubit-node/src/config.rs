@@ -11,9 +11,10 @@ use qubit_storage::{HistoryPolicy, STATE_COPY_EVERY};
 /// staking and issuance rules is sized for this.
 const DEFAULT_MIN_BLOCK_SECONDS: u64 = 6;
 
-use qubit_network::{NodeId, PeerId, PeerInfo, DEFAULT_MAX_CONNECTIONS};
+use qubit_network::{PeerId, PeerInfo, DEFAULT_MAX_CONNECTIONS};
 
 use crate::keys::{default_key_file, default_validator_set_file, KeyMode};
+use qubit_node::peer_bindings::PeerBindings;
 
 /// Default parent directory for per-validator durable state.
 ///
@@ -82,6 +83,9 @@ pub struct NodeConfig {
     /// Read-only JSON API for explorers and tools.
     pub api: SocketAddr,
     pub key_mode: KeyMode,
+    pub peer_key_file: Option<PathBuf>,
+    pub peer_bindings: Option<PathBuf>,
+    pub consensus_key_file: Option<PathBuf>,
     pub network: NetworkOptions,
     /// This node is not a genesis validator. It follows the chain and takes a
     /// seat only if the registry gives it one.
@@ -100,6 +104,10 @@ pub struct NetworkOptions {
 }
 
 pub fn parse_node_config() -> Result<NodeConfig, String> {
+    parse_args(&env::args().collect::<Vec<_>>())
+}
+
+fn parse_args(args: &[String]) -> Result<NodeConfig, String> {
     let mut validator_id = 0u8;
     let mut listen = "127.0.0.1:9000".to_string();
     let mut rpc: Option<SocketAddr> = None;
@@ -114,13 +122,16 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
     let mut api: Option<SocketAddr> = None;
     let mut dev_keys = false;
     let mut dev_validators = qubit_core::VALIDATOR_COUNT;
+    let mut offline_authority = None;
+    let mut peer_key_file = None;
+    let mut peer_bindings = None;
+    let mut consensus_key_file = None;
     let mut key_file: Option<PathBuf> = None;
     let mut validator_set: Option<PathBuf> = None;
     let mut genesis: Option<PathBuf> = None;
     let mut network = NetworkOptions::default();
     let mut join = false;
 
-    let args: Vec<String> = env::args().collect();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -235,6 +246,32 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
                     return Err("--dev-validators must be between 4 and 16".into());
                 }
             }
+            flag @ ("--peer-key-file" | "--peer-bindings") => {
+                i += 1;
+                let path = args.get(i).ok_or_else(|| format!("missing {flag} value"))?;
+                let slot = if flag == "--peer-bindings" {
+                    &mut peer_bindings
+                } else {
+                    &mut peer_key_file
+                };
+                if slot.replace(PathBuf::from(path)).is_some() {
+                    return Err(format!("duplicate {flag}"));
+                }
+            }
+            "--offline-authority" => {
+                i += 1;
+                let id = args.get(i).ok_or("missing authority node ID")?.parse()?;
+                if offline_authority.replace(id).is_some() {
+                    return Err("duplicate --offline-authority".into());
+                }
+            }
+            "--consensus-key-file" => {
+                i += 1;
+                let path = args.get(i).ok_or("missing --consensus-key-file value")?;
+                if consensus_key_file.replace(PathBuf::from(path)).is_some() {
+                    return Err("duplicate --consensus-key-file".into());
+                }
+            }
             "--key-file" => {
                 i += 1;
                 let raw = args.get(i).ok_or("missing --key-file value")?;
@@ -315,7 +352,19 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
         return Err(format!("--keep-blocks must be at least {least}, or `all`"));
     }
 
-    let key_mode = if dev_keys {
+    let key_mode = if let Some(authority) = offline_authority {
+        if dev_keys || key_file.is_some() || peer_bindings.is_none() || peer_key_file.is_none() {
+            return Err("--offline-authority requires --peer-bindings and --peer-key-file and excludes --dev-keys and --key-file".into());
+        }
+        KeyMode::Delegated {
+            authority,
+            signer: consensus_key_file
+                .take()
+                .ok_or("--offline-authority needs --consensus-key-file")?,
+            validator_set: validator_set.unwrap_or_else(default_validator_set_file),
+            genesis,
+        }
+    } else if dev_keys {
         if key_file.is_some() || validator_set.is_some() || genesis.is_some() {
             return Err(
                 "--dev-keys cannot be combined with --key-file, --validator-set or --genesis"
@@ -327,6 +376,9 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
         }
     } else {
         KeyMode::File {
+            require_existing: peer_key_file.is_some()
+                || peer_bindings.is_some()
+                || consensus_key_file.is_some(),
             key_file: key_file.unwrap_or_else(default_key_file),
             validator_set: validator_set.unwrap_or_else(default_validator_set_file),
             genesis,
@@ -352,6 +404,9 @@ pub fn parse_node_config() -> Result<NodeConfig, String> {
         metrics,
         api,
         key_mode,
+        peer_key_file,
+        peer_bindings,
+        consensus_key_file,
         network,
         join,
     })
@@ -419,6 +474,10 @@ pub fn print_node_help() {
          --checkpoint      Block to start from, as height:hash, if peers no longer have older ones (default: agreed by the listed peers)\n  \
          --api-addr        Read-only JSON API, see docs/API.md (default 127.0.0.1, rpc port + 2000)\n  \
          --metrics-addr    Metrics/health HTTP endpoint (default rpc port + 1000)\n  \
+         --offline-authority <original node ID>  Resume an active delegated signer from disk\n  \
+         --peer-bindings   Trusted authority-to-gossip node ID pairs\n  \
+         --peer-key-file   Independent gossip key matching a local pin\n  \
+         --consensus-key-file  Optional signer staged for a finalized assignment\n  \
          --key-file        Validator private key file (default $QUBIT_KEY_FILE or /etc/qubit/validator.key)\n  \
          --validator-set   Validator public-key registry (default $QUBIT_VALIDATOR_SET or /etc/qubit/validator-set)\n  \
          --genesis         The network's launch file: validators, owners and name. Replaces --validator-set\n  \
@@ -435,6 +494,7 @@ pub fn print_node_help() {
          genesis check <genesis-file>   Build the launch and print its chain id, block hash and state root\n  \
          checkpoint <rpc addr,...>      Print the newest checkpoint all of those nodes agree on\n\n\
          Wallet subcommands:\n  \
+         rotation --help   Offline rotation signing and backup checks\n  \
          wallet address --seed <N>\n  \
          wallet balance --seed <N> --rpc <ADDR>\n  \
          wallet send --seed <N> --to <HEX> --value <V> --rpc <ADDR>\n  \
@@ -445,22 +505,15 @@ pub fn print_node_help() {
     );
 }
 
-/// Node id of every validator, indexed by validator id. A validator's node key is
-/// its consensus key, so this is derived from the validator set rather than
-/// configured separately.
-pub fn validator_node_ids(set: &ValidatorSetKeys) -> Vec<NodeId> {
-    (0..set.len())
-        .map(|i| NodeId::from_public_key(set.dsa(i as u8)))
-        .collect()
-}
-
-/// Turn command-line seeds into dialable peers, resolving validator-index
-/// shorthand against the loaded validator set.
+/// Translate genesis indices only. An explicit node ID is already a transport pin.
 pub fn resolve_seeds(
     seeds: &[BootstrapSeed],
     set: &ValidatorSetKeys,
+    bindings: &PeerBindings,
 ) -> Result<Vec<PeerInfo>, String> {
-    let ids = validator_node_ids(set);
+    let ids: Vec<_> = (0..set.len())
+        .map(|i| bindings.resolve(&set.dsa(i as u8).0))
+        .collect();
     seeds
         .iter()
         .map(|seed| match seed {
@@ -485,13 +538,16 @@ mod seed_tests {
     #[test]
     fn node_ids_and_seed_shorthand_follow_the_size_of_the_validator_set() {
         let set = ValidatorSetKeys::dev_derived_n(7);
-        let ids = validator_node_ids(&set);
+        let bindings = PeerBindings::default();
+        let ids: Vec<_> = (0..set.len())
+            .map(|i| qubit_network::NodeId::from_public_key(set.dsa(i as u8)))
+            .collect();
         assert_eq!(ids.len(), 7);
         let seeds = [BootstrapSeed::parse("6@127.0.0.1:9006").unwrap()];
-        let peers = resolve_seeds(&seeds, &set).unwrap();
+        let peers = resolve_seeds(&seeds, &set, &bindings).unwrap();
         assert_eq!(peers[0].id, PeerId::from_node(ids[6]));
         let past_the_end = [BootstrapSeed::parse("7@127.0.0.1:9007").unwrap()];
-        assert!(resolve_seeds(&past_the_end, &set).is_err());
+        assert!(resolve_seeds(&past_the_end, &set, &bindings).is_err());
     }
 
     #[test]
@@ -537,5 +593,44 @@ mod seed_tests {
     fn legacy_peers_with_wrong_count_are_rejected() {
         let one: Vec<SocketAddr> = vec!["127.0.0.1:9001".parse().unwrap()];
         assert!(resolve_bootstrap(0, &[], one).is_err());
+    }
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::*;
+
+    #[test]
+    fn offline_mode_requires_explicit_and_exclusive_roles() {
+        let id = "ab".repeat(32);
+        let parse = |flags: &str| {
+            let line = format!("node --offline-authority {id} {flags}");
+            parse_args(
+                &line
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let flags = "--peer-bindings pins --peer-key-file peer --consensus-key-file signer";
+        let config = parse(flags).unwrap();
+        assert!(
+            matches!(config.key_mode, KeyMode::Delegated {signer,..} if signer == std::path::Path::new("signer"))
+        );
+        assert!(config.consensus_key_file.is_none());
+        for conflict in [
+            "--dev-keys",
+            "--key-file authority",
+            &format!("--offline-authority {id}"),
+        ] {
+            assert!(parse(&format!("{flags} {conflict}")).is_err());
+        }
+        for missing in [
+            "--peer-bindings pins",
+            "--peer-key-file peer",
+            "--consensus-key-file signer",
+        ] {
+            assert!(parse(&flags.replace(missing, "")).is_err());
+        }
     }
 }

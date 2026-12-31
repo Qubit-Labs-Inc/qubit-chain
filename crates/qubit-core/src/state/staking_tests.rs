@@ -207,7 +207,8 @@ fn unbonding_locks_the_coins_until_the_release_height_and_then_returns_them() {
 
     sm.release_matured_stake(109).unwrap();
     assert_eq!(balance_of(&sm, &kp), start - amount, "not yet");
-    sm.release_matured_stake(110).unwrap();
+    let released = sm.audit_changes(|s| s.release_matured_stake(110).unwrap());
+    assert_eq!(released, vec![Address::from_public_key(&kp.public.0)]);
     assert_eq!(balance_of(&sm, &kp), start - amount + amount / 3);
     assert!(sm
         .registry()
