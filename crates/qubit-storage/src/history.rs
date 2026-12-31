@@ -227,7 +227,7 @@ impl ChainStore {
             write_state_copy(&mut states, height, &snapshot.state)?;
         }
         #[cfg(feature = "shadow-accounts")]
-        super::shadow::update(&write, None, snapshot)?;
+        super::shadow::update(&write, &block.header.state_root, None, snapshot, None)?;
         write.commit().map_err(db_err!("commit checkpoint"))?;
         Ok(())
     }

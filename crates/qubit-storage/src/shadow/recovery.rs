@@ -54,6 +54,9 @@ fn interrupted_writes() {
     let apply = |store: &ChainStore, mode: &str| {
         if mode == "checkpoint" {
             store.install_checkpoint(&block, &new).unwrap();
+        } else if mode == "tracked" {
+            let keys = [new.state.accounts[0].0, new.state.accounts[1].0];
+            store.commit_tracked(&block, &new, &keys).unwrap();
         } else {
             store.commit_block(&block, &new).unwrap();
         }
@@ -67,6 +70,10 @@ fn interrupted_writes() {
             .unwrap();
         if mode == "enable" {
             let tx = store.db.begin_write().unwrap();
+            tx.open_table(META_TABLE)
+                .unwrap()
+                .remove(compact::KEY)
+                .unwrap();
             tx.delete_table(ROWS).unwrap();
             tx.open_table(META_TABLE).unwrap().remove(HEAD).unwrap();
             tx.commit().unwrap();
@@ -92,7 +99,7 @@ fn interrupted_writes() {
         stop_here();
     }
 
-    for mode in ["enable", "stale", "incremental", "checkpoint"] {
+    for mode in ["enable", "stale", "incremental", "tracked", "checkpoint"] {
         for phase in ["during", "after"] {
             let dir = tempfile::tempdir().unwrap();
             let mut child = Command::new(std::env::current_exe().unwrap())
@@ -142,6 +149,14 @@ fn interrupted_writes() {
                 let read = store.db.begin_read().unwrap();
                 let meta = read.open_table(META_TABLE).unwrap();
                 let head = meta.get(HEAD).unwrap();
+                if expected.finalized_height == 0 && matches!(mode, "enable" | "stale") {
+                    assert!(store.verify_shadow_snapshot().is_err());
+                    if mode == "enable" {
+                        assert!(meta.get(compact::KEY).unwrap().is_none());
+                    }
+                } else {
+                    store.verify_shadow_snapshot().unwrap();
+                }
                 if mode == "enable" && expected.finalized_height == 0 {
                     assert!(head.is_none());
                     assert!(matches!(
