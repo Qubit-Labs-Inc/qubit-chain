@@ -1500,6 +1500,17 @@ impl StateMachine {
             accounts.reserve_exact(self.accounts.len().saturating_add(64));
         }
         accounts.extend(self.accounts.iter().map(|(a, acc)| (*a, acc.clone())));
+        self.snapshot_with_rows(accounts)
+    }
+
+    /// Incomplete by design. Only the offline persistence experiment may
+    /// pair this metadata with native account rows from the same commit.
+    #[cfg(feature = "test-account-changes")]
+    pub fn export_metadata_for_replay(&self) -> StateSnapshot {
+        self.snapshot_with_rows(Vec::new())
+    }
+
+    fn snapshot_with_rows(&self, accounts: Vec<(Address, Account)>) -> StateSnapshot {
         let mut applied_evidence_hashes: Vec<[u8; 32]> =
             self.applied_evidence_hashes.iter().copied().collect();
         applied_evidence_hashes.sort();

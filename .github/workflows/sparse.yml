@@ -1,0 +1,49 @@
+name: Sparse persistence
+on:
+  pull_request:
+    paths:
+      - crates/qubit-storage/tests/sparse.rs
+      - crates/qubit-core/src/state.rs
+      - crates/qubit-core/src/state/journal.rs
+      - .github/workflows/sparse.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compare signed blocks on separate disposable databases
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p qubit-storage --test sparse -- \
+            --include-ignored --nocapture --test-threads=1 | tee trial.log
+          python3 - <<'PY'
+          import collections, csv, statistics
+          groups = collections.defaultdict(list)
+          with open('trial.log') as f:
+              for line in f:
+                  if 'sample,' in line:
+                      size, tx, h, dirty, full, sparse, before, after = map(int, line.split('sample,')[1].split(','))
+                      groups[size, tx].append((h, dirty, full, sparse, before, after))
+          assert set(groups) == {(size,tx) for size in (1000,1000000) for tx in (0,1,100)}
+          with open('paired.csv', 'w') as f:
+              writer = csv.writer(f)
+              writer.writerow('rows transfers height changed full_us sparse_us full_snapshot_bytes metadata_bytes'.split())
+              for key, samples in sorted(groups.items()):
+                  assert [r[0] for r in samples] == list(range(1,7))
+                  writer.writerows([*key,*row] for row in samples)
+                  print(key, 'median full and sparse microseconds', *(statistics.median(r[i] for r in samples) for i in (2,3)))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sparse-pairs
+          path: |
+            trial.log
+            paired.csv

@@ -91,3 +91,38 @@ earlier epochs and does not exercise a live activation.
    stale snapshot. Rehearse a verified offline export of the current full
    snapshot for downgrade, preserving signing records and checking the head.
    Keep periodic state copies for peer sync on every node.
+
+## Isolated sparse persistence trial
+
+Run the paired experiment with
+
+```bash
+cargo test --release --locked -p qubit-storage --test sparse -- --include-ignored --nocapture --test-threads=1
+```
+
+This test owns two temporary redb databases. Both use the normal cache
+limit, two-phase commits, identical signed blocks, the same parent checks
+and the same metadata keys. The control writes an exported snapshot. The
+candidate seeds keyed native rows once and writes only journaled addresses
+plus a snapshot with zero native rows. The exporter remains behind the
+existing offline account-change feature. Neither layout is a node database.
+
+Each size and workload gets six paired blocks. The first transfer block
+adds recipients and the next five update them. Alternate write order and
+include state export, serialization, database work and commit in the timer.
+The CSV records microseconds and encoded snapshot lengths. The latter omit
+blocks, row writes, table overhead and actual disk traffic. The metadata
+still contains all non-native state, which can grow independently.
+
+Abort the first candidate write and compare the previous heads. After the
+sixth block, reopen both databases and compare the reconstructed snapshots
+and the signed state root. Recovery still scans all rows. This trial trusts
+the execution journal between recovery checks and does not detect every
+missing change before committing. It omits normal history management,
+validator signing records, checkpoint generation, network work and the
+full audit. It measures neither validator throughput nor finality. The
+ordinary node continues to persist full snapshots.
+
+Before integration, test incomplete journals, interrupted writes, bounded
+checkpoint export, downgrade refusal and recovery against a trusted tip.
+Keep the full comparison as an independent oracle during those rehearsals.
