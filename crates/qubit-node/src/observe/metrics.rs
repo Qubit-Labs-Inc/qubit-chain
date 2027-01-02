@@ -38,6 +38,26 @@ pub(super) fn render_with_participation(h: &NodeHealth, p: Participation) -> Str
             "Additional precommits accepted after local finality",
             p.late_votes_accepted,
         ),
+        (
+            "catch_up_deferred",
+            "Periodic one-block syncs deferred for live consensus",
+            p.catch_up_deferred,
+        ),
+        (
+            "catch_up_blocks",
+            "Verified sequential blocks applied by catch-up",
+            p.catch_up_blocks,
+        ),
+        (
+            "catch_up_included",
+            "Caught-up local seats included in the next same-epoch commit",
+            p.catch_up_included,
+        ),
+        (
+            "catch_up_omitted",
+            "Caught-up local seats omitted from the next same-epoch commit",
+            p.catch_up_omitted,
+        ),
     ] {
         let metric = format!("{NS}_participation_{name}_total");
         let _ = writeln!(
@@ -236,6 +256,10 @@ mod tests {
                 omitted_before_vote: 3,
                 omitted_other_vote: 4,
                 late_votes_accepted: 5,
+                catch_up_deferred: 6,
+                catch_up_blocks: 7,
+                catch_up_included: 8,
+                catch_up_omitted: 9,
             },
         );
         for (name, value) in [
@@ -244,6 +268,10 @@ mod tests {
             ("omitted_before_vote", 3),
             ("omitted_other_vote", 4),
             ("late_votes_accepted", 5),
+            ("catch_up_deferred", 6),
+            ("catch_up_blocks", 7),
+            ("catch_up_included", 8),
+            ("catch_up_omitted", 9),
         ] {
             let metric = format!("qubit_participation_{name}_total");
             assert!(body.contains(&format!("# TYPE {metric} counter\n{metric} {value}\n")));

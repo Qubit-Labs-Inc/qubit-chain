@@ -33,6 +33,17 @@ fn sync(
     local: &ChainStore,
     checkpoint: Option<Checkpoint>,
 ) {
+    sync_with(source, history, follower, local, checkpoint, false);
+}
+
+fn sync_with(
+    source: &Node,
+    history: &Arc<ChainStore>,
+    follower: &Node,
+    local: &ChainStore,
+    checkpoint: Option<Checkpoint>,
+    periodic: bool,
+) {
     // Bind before the client starts. Dropping the sender also stops the
     // server during unwinding, so no thread keeps a database locked.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -69,7 +80,11 @@ fn sync(
             ask_everyone: false,
             checkpoint,
         };
-        sync_from_peers(follower, peers, local);
+        if periodic {
+            crate::rpc::sync_periodic(follower, peers, local, true);
+        } else {
+            sync_from_peers(follower, peers, local);
+        }
         drop(stop);
     });
 }
@@ -157,4 +172,38 @@ fn issued_tokens_sync_across_restart_and_pruned_checkpoint() {
         assert!(local.load_block(161).unwrap().is_none());
     }
     check_reopened(&path, keys, 2, &paid);
+}
+
+#[test]
+fn one_periodic_deferral_then_verified_rpc_recovery() {
+    let (state, parent, created, paid) = history();
+    let keys = state.validator_set();
+    let start = ChainSnapshot::new(160, parent.hash(), state.export_snapshot(), vec![], vec![]);
+    let dir = tempfile::tempdir().unwrap();
+    let history = Arc::new(ChainStore::open(dir.path().join("source.redb")).unwrap());
+    history.install_checkpoint(&parent, &start).unwrap();
+    let source = resume(&history, keys, 0);
+    append(&source, &history, &created);
+    let local = ChainStore::open(dir.path().join("local.redb")).unwrap();
+    local.install_checkpoint(&parent, &start).unwrap();
+    let validator = resume(&local, keys, 1);
+    validator.lock().unwrap().start_height(161);
+    let poll = || sync_with(&source, &history, &validator, &local, None, true);
+    poll();
+    assert!(local.load_block(161).unwrap().is_none());
+    assert_eq!(
+        validator.lock().unwrap().participation().catch_up_deferred,
+        1
+    );
+    poll();
+    assert_synced(&source, &validator, &local);
+    assert_eq!(validator.lock().unwrap().participation().catch_up_blocks, 1);
+    append(&source, &history, &paid);
+    // Stalled recovery uses the immediate path even on an active seat.
+    sync(&source, &history, &validator, &local, None);
+    assert_synced(&source, &validator, &local);
+    let p = validator.lock().unwrap().participation();
+    assert_eq!(p.catch_up_blocks, 2);
+    assert_eq!(p.catch_up_deferred, 1);
+    assert_eq!(p.catch_up_included + p.catch_up_omitted, 1);
 }

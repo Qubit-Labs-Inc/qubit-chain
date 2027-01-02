@@ -250,6 +250,27 @@ impl ChainStore {
         block: &Block,
         snapshot: &ChainSnapshot,
     ) -> Result<(), StorageError> {
+        self.commit_inner(block, snapshot, None)
+    }
+
+    /// Disposable comparisons only. The complete snapshot and independent
+    /// row audit remain mandatory even when the execution journal is used.
+    #[cfg(feature = "shadow-accounts")]
+    pub fn commit_tracked(
+        &self,
+        block: &Block,
+        snapshot: &ChainSnapshot,
+        changed: &[qubit_core::Address],
+    ) -> Result<(), StorageError> {
+        self.commit_inner(block, snapshot, Some(changed))
+    }
+
+    fn commit_inner(
+        &self,
+        block: &Block,
+        snapshot: &ChainSnapshot,
+        _changed: Option<&[qubit_core::Address]>,
+    ) -> Result<(), StorageError> {
         let mut block_bytes = Vec::new();
         block.encode(&mut block_bytes);
         let mut snapshot_bytes = Vec::new();
@@ -405,7 +426,13 @@ impl ChainStore {
             #[cfg(feature = "shadow-accounts")]
             {
                 drop(meta);
-                shadow::update(&write, stored_head.as_ref(), snapshot)?;
+                shadow::update(
+                    &write,
+                    &block.header.state_root,
+                    stored_head.as_ref(),
+                    snapshot,
+                    _changed,
+                )?;
             }
         }
         write.commit().map_err(db_err!("commit write txn"))?;
@@ -571,7 +598,7 @@ impl ChainStore {
                 .map_err(db_err!("insert validator set"))?;
         }
         #[cfg(feature = "shadow-accounts")]
-        shadow::update(&write, None, snapshot)?;
+        shadow::update(&write, &block.header.state_root, None, snapshot, None)?;
         write.commit().map_err(db_err!("commit write txn"))?;
         Ok(())
     }

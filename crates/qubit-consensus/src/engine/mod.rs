@@ -191,6 +191,7 @@ pub struct ConsensusEngine {
     /// it re-proposed. Bounded; see [`MAX_BUFFERED_ROUNDS_AHEAD`].
     future: FutureMessages,
     observer: participation::Observer,
+    deferred_sync_height: Option<u64>,
     /// The commit (signed precommits) that finalized the last block. Carried
     /// into our next proposal so every node accounts participation identically.
     last_commit: Vec<SignedVote>,
@@ -260,6 +261,7 @@ impl ConsensusEngine {
             ahead: HashMap::new(),
             future: FutureMessages::default(),
             observer: Default::default(),
+            deferred_sync_height: None,
             last_commit: Vec::new(),
             vote_journal: None,
         }

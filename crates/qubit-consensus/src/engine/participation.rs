@@ -10,6 +10,10 @@ pub struct Participation {
     pub omitted_before_vote: u64,
     pub omitted_other_vote: u64,
     pub late_votes_accepted: u64,
+    pub catch_up_deferred: u64,
+    pub catch_up_blocks: u64,
+    pub catch_up_included: u64,
+    pub catch_up_omitted: u64,
 }
 
 #[derive(Default)]
@@ -99,7 +103,7 @@ impl Observer {
                 height,
                 seat,
                 source,
-                vote: self.last_vote,
+                vote: self.last_vote.take(),
                 finished,
             });
         }
@@ -109,7 +113,16 @@ impl Observer {
         let votes = &child.last_commit_precommits;
         let Some(first) = votes.first() else { return };
         let round = first.vote.round;
-        let outcome = if votes.iter().any(|v| v.vote.validator == parent.seat) {
+        let included = votes.iter().any(|v| v.vote.validator == parent.seat);
+        // These are subsets of the ordinary outcomes, never additional votes.
+        if parent.source == "catch_up" {
+            if included {
+                self.totals.catch_up_included += 1;
+            } else {
+                self.totals.catch_up_omitted += 1;
+            }
+        }
+        let outcome = if included {
             self.totals.included += 1;
             "included"
         } else if parent.vote == Some((round, child.header.prev_hash)) {

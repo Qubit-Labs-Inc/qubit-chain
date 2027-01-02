@@ -128,6 +128,28 @@ impl ConsensusEngine {
         self.apply_external_finalized_block(block)
     }
 
+    /// Allow one maintenance pass for queued gossip. Repeated or intermittent
+    /// reports of the same head cannot renew the grace. Never wait in the loop.
+    pub fn defer_periodic_sync(&mut self, target: u64) -> bool {
+        if !self.is_member
+            || self.finalized_height == 0
+            || self.halted_insufficient_validators
+            || self.height != target
+            || self.finalized_height.checked_add(1) != Some(target)
+            || self.deferred_sync_height == Some(target)
+            || !self.state.supports_height(target)
+        {
+            return false;
+        }
+        self.deferred_sync_height = Some(target);
+        self.observer.totals.catch_up_deferred += 1;
+        tracing::debug!(
+            height = target,
+            "deferring one-block sync for live consensus"
+        );
+        true
+    }
+
     /// Apply a finalized block received from peers (catch-up after downtime).
     ///
     /// Returns the durable [`ChainSnapshot`] for the caller (node layer) to
@@ -145,7 +167,17 @@ impl ConsensusEngine {
             return Err(qubit_core::CoreError::InvalidEncoding);
         }
         self.state.apply_block(block)?;
-        self.observer.reset_window();
+        // A contiguous verified child accounts for the pending parent even
+        // during recovery. Resolve by identity because sync can cross epochs
+        // without starting each intervening round. Checkpoint jumps still reset.
+        let seat = self
+            .state
+            .active_set_at(block.header.height)
+            .and_then(|set| set.position_of(&self.own_key))
+            .map(|index| index as ValidatorId);
+        self.observer.totals.catch_up_blocks += 1;
+        self.observer
+            .finalized(block, &self.state, seat, "catch_up");
         let applied_hashes: HashSet<_> = block.transactions.iter().map(|tx| tx.hash()).collect();
         self.mempool
             .retain(|tx| !applied_hashes.contains(&tx.hash()));

@@ -16,4 +16,6 @@ qubit-core = { workspace = true, features = ["test-account-changes"] }
 
 [features]
 # Disposable database comparisons only. Full snapshots remain authoritative.
-shadow-accounts = []
+shadow-accounts = ["qubit-core/shadow-accounts"]
+# Synthetic protocol migration tests only.
+upgrade-rehearsal = ["shadow-accounts", "qubit-core/token-rehearsal"]

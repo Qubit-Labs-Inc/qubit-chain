@@ -13,6 +13,7 @@ mod client;
 mod protocol;
 mod server;
 mod sync;
+pub(crate) use sync::sync_periodic;
 mod wire;
 
 pub use client::{

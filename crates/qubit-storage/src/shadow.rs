@@ -4,6 +4,8 @@ use super::{ChainSnapshot, StorageError, META_TABLE};
 use qubit_core::{Account, Address};
 use redb::{ReadableTable, TableDefinition, WriteTransaction};
 
+mod compact;
+
 const ROWS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("shadow_accounts_v1");
 const HEAD: &str = "shadow_accounts_head_v1";
 
@@ -38,10 +40,19 @@ fn audit(
     Ok(())
 }
 
+fn lookup<'a>(snapshot: &'a ChainSnapshot, key: &Address) -> Option<&'a Account> {
+    let rows = &snapshot.state.accounts;
+    rows.binary_search_by_key(key, |r| r.0)
+        .ok()
+        .map(|i| &rows[i].1)
+}
+
 pub(super) fn update(
     tx: &WriteTransaction,
+    root: &[u8; 32],
     old: Option<&ChainSnapshot>,
     next: &ChainSnapshot,
+    changes: Option<&[Address]>,
 ) -> Result<(), StorageError> {
     let mut meta = tx
         .open_table(META_TABLE)
@@ -62,33 +73,63 @@ pub(super) fn update(
     let mut table = tx
         .open_table(ROWS)
         .map_err(db_err!("open shadow accounts"))?;
-    let mut prior = prev
-        .map_or(&[][..], |s| s.state.accounts.as_slice())
-        .iter()
-        .peekable();
-    // Independent sorted diff gives a reference for the execution journal.
-    for (key, account) in &next.state.accounts {
-        while prior.peek().is_some_and(|r| r.0 < *key) {
-            let (gone, _) = prior.next().unwrap();
+    // A missing or stale baseline requires a rebuild even with a journal.
+    if let (Some(before), Some(keys)) = (prev, changes) {
+        if !keys.windows(2).all(|w| w[0] < w[1]) {
+            return Err(mismatch());
+        }
+        for key in keys {
+            let old = lookup(before, key);
+            let new = lookup(next, key);
+            if old == new {
+                return Err(mismatch());
+            }
+            let k = key.as_bytes().as_slice();
+            match new {
+                Some(account) => {
+                    table
+                        .insert(k, value(account).as_slice())
+                        .map_err(db_err!("write tracked row"))?;
+                }
+                None => {
+                    table.remove(k).map_err(db_err!("remove tracked row"))?;
+                }
+            }
+            #[cfg(all(test, target_os = "linux"))]
+            recovery::after_row();
+        }
+    } else {
+        let mut prior = prev
+            .map_or(&[][..], |s| s.state.accounts.as_slice())
+            .iter()
+            .peekable();
+        // Independent sorted diff gives a reference for the execution journal.
+        for (key, account) in &next.state.accounts {
+            while prior.peek().is_some_and(|r| r.0 < *key) {
+                let (gone, _) = prior.next().unwrap();
+                table
+                    .remove(gone.as_bytes().as_slice())
+                    .map_err(db_err!("remove shadow account"))?;
+            }
+            if prior.peek().is_some_and(|r| r.0 == *key) && prior.next().unwrap().1 == *account {
+                continue;
+            }
+            table
+                .insert(key.as_bytes().as_slice(), value(account).as_slice())
+                .map_err(db_err!("write shadow account"))?;
+            #[cfg(all(test, target_os = "linux"))]
+            recovery::after_row();
+        }
+        for (gone, _) in prior {
             table
                 .remove(gone.as_bytes().as_slice())
-                .map_err(db_err!("remove shadow account"))?;
+                .map_err(db_err!("remove trailing shadow account"))?;
         }
-        if prior.peek().is_some_and(|r| r.0 == *key) && prior.next().unwrap().1 == *account {
-            continue;
-        }
-        table
-            .insert(key.as_bytes().as_slice(), value(account).as_slice())
-            .map_err(db_err!("write shadow account"))?;
-        #[cfg(all(test, target_os = "linux"))]
-        recovery::after_row();
-    }
-    for (gone, _) in prior {
-        table
-            .remove(gone.as_bytes().as_slice())
-            .map_err(db_err!("remove trailing shadow account"))?;
     }
     audit(&table, &next.state.accounts)?;
+    let companion = compact::encode(next, root);
+    meta.insert(compact::KEY, companion.as_slice())
+        .map_err(db_err!("write shadow metadata"))?;
     meta.insert(HEAD, next.last_finalized_hash.as_slice())
         .map_err(db_err!("advance shadow marker"))?;
     Ok(())
