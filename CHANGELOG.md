@@ -1,8 +1,27 @@
 # Qubit node releases
 
-## 0.4.0 — testnet candidate
+## 0.4.1 — public testnet
 
-Linux x86-64 GNU, glibc 2.34+. Proposed bootstrap sequence 2. Keep the
+Linux x86-64 GNU, glibc 2.34 or newer. Bootstrap sequence 3.
+No protocol activation, database migration or testnet reset is required.
+Keep the same genesis, validator key, signing journal and data directory.
+
+- An active validator exactly one block behind can give live gossip one
+  maintenance pass before fetching the block. Startup, stalled nodes,
+  followers and larger gaps still recover immediately.
+- Verified catch-up now preserves participation observations. Four new
+  counters report deferrals, applied blocks and inclusion or omission
+  in the next eligible commit. See [diagnostics](docs/VALIDATOR_TELEMETRY.md).
+- Storage recovery experiments remain behind optional features. Normal
+  nodes keep writing full snapshots. Signing and staking rules are unchanged.
+- Automatic updates require a signed entry for the exact installed 0.4.0
+  binary. Check progress and resumed signing after restart.
+
+Qubit is unaudited. Testnet tokens have no value and the testnet may reset.
+
+## 0.4.0 — public testnet
+
+Linux x86-64 GNU, glibc 2.34+. Bootstrap sequence 2. Keep the
 same data directory, validator key, genesis and signing journal. Back up
 the existing installation and upgrade one validator at a time.
 
