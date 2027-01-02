@@ -92,7 +92,7 @@ impl NodeRuntime {
         tracing::info!(peer_rpcs = ?self.peer_rpcs, "runtime peer-rpc targets initialized");
 
         // Catch up blocks missed while offline before joining live consensus.
-        let startup_events = self.catch_up(true);
+        let startup_events = self.catch_up(true, false);
         dispatch_events(
             &self.gossip,
             &self.peer_rpcs,
@@ -135,7 +135,7 @@ impl NodeRuntime {
         }
     }
 
-    fn catch_up(&self, ask_everyone: bool) -> Vec<ConsensusEvent> {
+    fn catch_up(&self, ask_everyone: bool, allow_grace: bool) -> Vec<ConsensusEvent> {
         let discovered: Vec<SocketAddr> = self
             .gossip
             .known_peers()
@@ -153,7 +153,7 @@ impl NodeRuntime {
             ask_everyone,
             checkpoint: self.catch_up.checkpoint,
         };
-        crate::rpc::sync_from_peers(&self.consensus, peers, &self.store)
+        crate::rpc::sync_periodic(&self.consensus, peers, &self.store, allow_grace)
     }
 
     fn drain_outbound(&self) {
@@ -257,7 +257,7 @@ impl NodeRuntime {
         let stuck = self.registry.is_finalization_stalled()
             || self.consensus.lock().unwrap().finalized_height() == 0;
         let ask_everyone = tick % ASK_EVERYONE_EVERY == 0 && stuck;
-        let mut events = self.catch_up(ask_everyone);
+        let mut events = self.catch_up(ask_everyone, !stuck);
         self.catch_up.peer_file.save(&self.gossip.known_peers());
 
         self.probe_absent_peers(&mut events);

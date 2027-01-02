@@ -18,9 +18,13 @@ Read the existing local /metrics endpoint and filter for
 | omitted_after_vote | The seat is absent despite a local precommit matching the committed round and block. |
 | omitted_other_vote | The seat is absent and the last local precommit was nil or differed in round or hash. |
 | late_votes_accepted | Additional valid precommits absorbed after local finality. Counts votes across seats, separately from local participation. |
+| catch_up_deferred | One-block maintenance gaps given one pass for gossip. |
+| catch_up_blocks | Sequential blocks applied through verified catch-up, including recovery. |
+| catch_up_included | Caught-up parents whose local seat appears in the next eligible commit. |
+| catch_up_omitted | Caught-up parents whose local seat is missing from that commit. |
 
-Counters restart with the engine. Verified history replay and checkpoint
-adoption clear pending observations. Count only consecutive observed heights
+Counters restart with the engine. A checkpoint jump clears pending observations.
+Contiguous verified catch-up carries them forward. Count only consecutive observed heights
 with a local parent seat and a nonempty parent commit in the same staking
 window. Exclude epoch transitions. Compare deltas over matching height ranges.
 The last observed height remains pending until its child finalizes.
@@ -29,8 +33,24 @@ For a short capture set `QBT_LOG=info,qubit_participation=debug` on the
 instrumented node. Use `trace` for individual peer precommits. Local elapsed
 times are monotonic microseconds. Compare durations within one process.
 Use height and round to join across nodes. The finalization source is local
-quorum or externally supplied finality. Signing alone does not prove delivery.
+quorum, externally supplied finality or `catch_up`. Signing alone does not prove delivery.
 A nonmatching last vote leaves earlier rounds unresolved.
+
+## One-block catch-up
+
+During periodic maintenance, an active validator at the live height gives
+gossip one pass when the highest reported tip is exactly one block ahead.
+The loop keeps processing messages. The same height cannot renew the delay
+on the next poll (normally about two seconds later). RPC and scheduling can
+extend this interval. Startup, stalled recovery, followers, larger gaps and
+ongoing catch-up batches proceed immediately. All blocks still require full
+verification. The node never signs retroactively for a synced height.
+
+The two catch-up outcomes are subsets of the ordinary outcomes. Do not add
+them to the missed count. A deferred head can still arrive via RPC later.
+A synced block may include a local vote, lack a local seat, cross an epoch
+or still await its child. Compare matching windows and check the child
+before attributing any individual miss to timing.
 
 ## Compare with a recorder
 
@@ -47,7 +67,8 @@ A nonmatching last vote leaves earlier rounds unresolved.
 
 ```sh
 cargo test --release --locked -p qubit-consensus sim_latency -- --nocapture
-cargo test --release --locked -p qubit-consensus regional_epoch -- --ignored --nocapture
+cargo test --release --locked -p qubit-consensus sim_latency -- --ignored --nocapture
+cargo test --release --locked -p qubit-node --lib one_periodic_deferral
 ```
 
 The tests run five equal-weight development validators under the staking
@@ -62,3 +83,12 @@ set inbound votes to 100 ms above baseline, or set outbound precommits to
 The simulation omits disk stalls, real transport queues, retransmission and
 host scheduling. Its virtual delays are independent of log wall time.
 No telemetry changes consensus, block encoding, staking or upgrade rules.
+
+The paired poll tests use the same observer for immediate recovery and
+one-pass grace. The short test deliberately samples the tip 8 ms after
+each tick. The 500-block comparison spaces polls 2,027 ms apart so the
+phase drifts. Both simulate head visibility and instant verified block
+delivery from the simulator's finalized history. They check agreement,
+signing safety and local omission totals against the staking registry.
+The separate loopback test exercises TCP RPC and durable storage.
+These profiles cannot predict an individual validator's miss rate.

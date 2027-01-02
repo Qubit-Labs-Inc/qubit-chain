@@ -320,14 +320,23 @@ impl Sim {
 
     /// Hand engine `i` the finalized blocks it is missing, in order, from the
     /// copies the network has already agreed on.
-    fn catch_up(&mut self, i: usize) {
+    pub(super) fn catch_up(&mut self, i: usize) {
         loop {
             let next = self.engines[i].finalized_height() + 1;
             let Some(block) = self.blocks.get(&next).cloned() else {
                 return;
             };
             // The runtime's sync path applies via `catch_up_block`.
-            let events = self.engines[i].catch_up_block(block);
+            let mut events = self.engines[i].catch_up_block(block);
+            // RPC sync persists the block without announcing it again.
+            events.retain(|event| {
+                if let ConsensusEvent::Finalized { height, block, .. } = event {
+                    self.record_final(i, *height, block);
+                    false
+                } else {
+                    true
+                }
+            });
             let advanced = self.engines[i].finalized_height() >= next;
             self.route(i, events);
             if !advanced {
