@@ -1,0 +1,142 @@
+name: Validator capacity sweep
+on:
+  pull_request:
+    paths:
+      - .github/workflows/validator-load.yml
+      - crates/qubit-node/examples/validator_load.rs
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {batch: 100, rows: 2000000}
+          - {batch: 100, rows: 3000000}
+          - {batch: 100, rows: 4000000}
+          - {batch: 100, rows: 5000000}
+          - {batch: 1000, rows: 5000000}
+    env:
+      BATCH: ${{ matrix.batch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Never modify the checkout or ship binaries with experimental limits.
+      - name: Prepare disposable 1000-transfer protocol experiment
+        if: matrix.batch == 1000
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/experiment"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/experiment"
+          cd "$RUNNER_TEMP/experiment"
+          block=crates/qubit-core/src/block.rs
+          wire=crates/qubit-node/src/rpc/wire.rs
+          grep -Fx 'pub const MAX_TRANSACTIONS_PER_BLOCK: usize = 500;' "$block"
+          grep -Fx 'const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;' "$wire"
+          sed -i '/^pub const MAX_TRANSACTIONS_PER_BLOCK:/s/= 500;/= 1000;/' "$block"
+          sed -i '/^const MAX_FRAME_LEN:/s/= 4 /= 8 /' "$wire"
+          grep -Fx 'pub const MAX_TRANSACTIONS_PER_BLOCK: usize = 1000;' "$block"
+          grep -Fx 'const MAX_FRAME_LEN: usize = 8 * 1024 * 1024;' "$wire"
+      - name: Build release node and separate driver
+        run: |
+          if [[ "$BATCH" == 1000 ]]; then cd "$RUNNER_TEMP/experiment"; fi
+          cargo build --release --locked -p qubit-node --bin qubit-node
+          cp target/release/qubit-node "$RUNNER_TEMP/node"
+          cargo build --release --locked -p qubit-node --example validator_load
+          cp target/release/examples/validator_load "$RUNNER_TEMP/driver"
+      - name: Prepare isolated trial launcher
+        run: |
+          cat > "$RUNNER_TEMP/trial" <<'TRIAL'
+          #!/bin/bash
+          set -euo pipefail
+          export ROWS="$1" INTERVAL="$2"
+          export BENCH_NODE="$RUNNER_TEMP/node" BENCH_LAUNCHER="$RUNNER_TEMP/limit"
+          export CG=/sys/fs/cgroup/qubit-bench-$ROWS-$INTERVAL
+          mkdir -p "results/$ROWS-$INTERVAL"
+          cd "results/$ROWS-$INTERVAL"
+          rm -f "$RUNNER_TEMP/target.pid"
+          sudo mkdir "$CG"
+          trap 'sudo rmdir "$CG" || true' EXIT
+          echo 1073741824 | sudo tee "$CG/memory.max"
+          echo 0 | sudo tee "$CG/memory.swap.max"
+          cat > "$BENCH_LAUNCHER" <<'SH'
+          #!/bin/bash
+          set -eu
+          echo $$ | sudo tee "$CG/cgroup.procs" >/dev/null
+          grep -qx "$$" "$CG/cgroup.procs"
+          echo $$ > "$RUNNER_TEMP/target.pid"
+          exec "$@"
+          SH
+          chmod +x "$BENCH_LAUNCHER"
+          (
+            until test -s "$RUNNER_TEMP/target.pid"; do sleep 0.2; done
+            pid=$(cat "$RUNNER_TEMP/target.pid")
+            while test -r "/proc/$pid/status"; do
+              echo "sample $(date +%s)"
+              grep -E 'VmRSS|VmHWM|VmSwap' "/proc/$pid/status"
+              grep . "$CG"/memory.{current,peak,swap.current,swap.peak}
+              grep -E '^(anon|file) ' "$CG/memory.stat"
+              sleep 0.25
+            done
+          ) > samples.log &
+          monitor=$!
+          result=0
+          timeout 8m "$RUNNER_TEMP/driver" 2>&1 | tee outcome.log || result=$?
+          kill "$monitor" || true
+          grep . "$CG"/memory.{max,peak,swap.max,swap.peak,events} | tee memory.log
+          tail -20 samples.log
+          test "$(cat "$CG/memory.peak")" -gt 0
+          test "$(cat "$CG/memory.max")" = 1073741824
+          test "$(cat "$CG/memory.swap.max")" = 0
+          test "$(cat "$CG/memory.swap.peak")" = 0
+          outcome=PASS
+          if grep -Eq '^oom_kill [1-9]' "$CG/memory.events"; then
+            outcome=OOM
+          elif [[ "$result" == 42 ]] && grep -q '^split batch' outcome.log; then
+            outcome=SPLIT
+          else
+            grep -q VmRSS samples.log
+            grep -qx 'oom 0' "$CG/memory.events"
+            test "$result" = 0
+          fi
+          echo "rows=$ROWS transfers=$BATCH interval=$INTERVAL outcome=$outcome peak=$(cat "$CG/memory.peak")" | tee summary.log
+          cat summary.log >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$outcome" != PASS ]]; then
+            echo "::warning::$(cat summary.log)"
+          fi
+          TRIAL
+          chmod +x "$RUNNER_TEMP/trial"
+      - name: Probe intermediate state sizes at four seconds
+        if: matrix.rows != 5000000
+        run: SWEEP=1 "$RUNNER_TEMP/trial" "${{ matrix.rows }}" 4
+      - name: Test 5M at the original interval
+        if: matrix.rows == 5000000
+        run: |
+          interval=4
+          if [[ "$BATCH" == 1000 ]]; then interval=12; fi
+          "$RUNNER_TEMP/trial" 5000000 "$interval"
+          if grep -q 'outcome=PASS' "results/5000000-$interval/summary.log"; then
+            echo 'SWEEP_ROWS=5000000' >> "$GITHUB_ENV"
+          else
+            echo 'SWEEP_ROWS=1000000' >> "$GITHUB_ENV"
+          fi
+      - name: Shorten minimum interval until exact block fill breaks
+        if: matrix.rows == 5000000
+        run: |
+          export SWEEP=1
+          intervals="3 2 1 0"
+          if [[ "$BATCH" == 1000 ]]; then intervals="8 6 4 2 1 0"; fi
+          for interval in $intervals; do
+            "$RUNNER_TEMP/trial" "$SWEEP_ROWS" "$interval"
+            grep -q 'outcome=PASS' "results/$SWEEP_ROWS-$interval/summary.log" || break
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: validator-measurements-${{ matrix.batch }}-${{ matrix.rows }}
+          path: results/
