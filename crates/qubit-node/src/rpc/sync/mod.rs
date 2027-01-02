@@ -59,6 +59,15 @@ pub fn sync_from_peers(
     peers: SyncPeers,
     store: &ChainStore,
 ) -> Vec<ConsensusEvent> {
+    sync_periodic(consensus, peers, store, false)
+}
+
+pub(crate) fn sync_periodic(
+    consensus: &Arc<Mutex<ConsensusEngine>>,
+    peers: SyncPeers,
+    store: &ChainStore,
+    allow_grace: bool,
+) -> Vec<ConsensusEvent> {
     let mut events = Vec::new();
     let start_height = consensus.lock().unwrap().finalized_height();
     let mut logged_start = false;
@@ -79,6 +88,10 @@ pub fn sync_from_peers(
 
         if !logged_start {
             let target = ahead.iter().map(|(_, h)| *h).max().unwrap_or(local);
+            // Only on entry. Never interrupt a batch, retry or checkpoint recovery.
+            if allow_grace && consensus.lock().unwrap().defer_periodic_sync(target) {
+                return events;
+            }
             tracing::info!(
                 from_height = local,
                 target_height = target,
